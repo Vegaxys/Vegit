@@ -78,7 +78,7 @@ pub fn show(
     // Header, shifted by the rows' horizontal scroll of the previous frame.
     let (hrect, _) = ui.allocate_exact_size(vec2(avail, HEAD_H), Sense::hover());
     let hp = ui.painter().with_clip_rect(hrect);
-    hp.rect_filled(hrect, CornerRadius::same(10), pal.card);
+    hp.rect_filled(hrect, CornerRadius::same(6), pal.side);
     let labels_rect = hrect.with_max_x(hrect.right() - GEAR_W);
     let hp = hp.with_clip_rect(labels_rect);
     let mut x = hrect.left() - tab.graph_hscroll;
@@ -273,18 +273,6 @@ pub fn show(
             paint_row_bg(&painter, rect, pal, selected, resp.hovered(), row % 2 == 1);
             let text_col = if dim { pal.muted.gamma_multiply(0.6) } else { pal.text };
             let lane_color = pal.lane(tab.graph.rows[row - offset].color);
-            // The lane colour tints the row from its node to the message, ending in a bar.
-            if eff[1] > 0.0 && eff[2] > 0.0 {
-                let node_x = x_of(tab.graph.rows[row - offset].col);
-                let p = painter.with_clip_rect(cols[1].union(cols[2]));
-                let band = Rect::from_min_max(pos2(node_x, rect.top() + 3.0), pos2(cols[2].left(), rect.bottom() - 3.0));
-                if band.width() > 0.0 {
-                    let alpha = if dim { 0.06 } else if selected { 0.32 } else { 0.16 };
-                    p.rect_filled(band, CornerRadius { nw: 10, sw: 10, ne: 0, se: 0 }, lane_color.gamma_multiply(alpha));
-                }
-                let bar = if dim { lane_color.gamma_multiply(0.35) } else { lane_color };
-                p.rect_filled(Rect::from_min_size(pos2(cols[2].left(), rect.top() + 3.0), vec2(3.0, rect.height() - 6.0)), CornerRadius::ZERO, bar);
-            }
 
             // Ref labels; a double-click on a branch label switches to that branch.
             let rp = painter.with_clip_rect(cols[0].shrink2(vec2(4.0, 0.0)));
@@ -341,15 +329,17 @@ pub fn show(
                 for (n, (i, label, synced)) in shown.iter().cloned().enumerate() {
                     let r = &tab.snap.refs[i];
                     let is_head = r.kind == RefKind::Local && tab.snap.head_branch.as_deref() == Some(r.name.as_str());
-                    // Branches: solid pill in a deeper version of the lane colour so the white
-                    // name stands out. Tags stay outlined.
-                    let pill_fill = deepen(lane_color);
+                    // Vemark pills: surface with a hairline and a dot in the lane colour; the
+                    // current branch takes the accent's soft fill instead (one accent per view).
                     let (lead, trail, fill, fg) = match r.kind {
-                        RefKind::Tag => (Some(Icon::Tag), None, pal.card, pal.text2()),
-                        RefKind::Remote => (Some(Icon::Cloud), None, pill_fill, Color32::WHITE),
-                        RefKind::Local => (is_head.then_some(Icon::Check), synced.then_some(Icon::Cloud), pill_fill, Color32::WHITE),
+                        RefKind::Tag => (Some(Icon::Tag), None, pal.panel, pal.text2()),
+                        RefKind::Remote => (Some(Icon::Cloud), None, pal.panel, pal.text),
+                        RefKind::Local if is_head => (Some(Icon::Check), synced.then_some(Icon::Cloud), pal.selected, pal.accent_ink),
+                        RefKind::Local => (None, synced.then_some(Icon::Cloud), pal.panel, pal.text),
                     };
-                    let lead_w = if lead.is_some() { PILL_ICON_W } else { 0.0 };
+                    // Branches without an icon lead with the lane dot.
+                    let dot = lead.is_none();
+                    let lead_w = PILL_ICON_W;
                     let has_pr = r.kind != RefKind::Tag && pr_branches.contains(&label);
                     let trail_w = if trail.is_some() { PILL_ICON_W + 2.0 } else { 0.0 } + if has_pr { PILL_ICON_W + 2.0 } else { 0.0 };
                     let natural_text = rp.layout_no_wrap(label.clone(), font.clone(), fg).size().x;
@@ -375,13 +365,13 @@ pub fn show(
                     let text_w = galley.size().x;
                     let pill = Rect::from_min_size(pos2(x, rect.center().y - 10.0), vec2(text_w + chrome, 20.0));
                     rp.rect_filled(pill, CornerRadius::same(6), fill);
-                    if r.kind == RefKind::Tag {
-                        rp.rect_stroke(pill, CornerRadius::same(6), Stroke::new(1.0, lane_color), StrokeKind::Inside);
-                    } else if is_head {
-                        rp.rect_stroke(pill, CornerRadius::same(6), Stroke::new(1.5, Color32::WHITE.gamma_multiply(0.7)), StrokeKind::Inside);
+                    if !is_head {
+                        rp.rect_stroke(pill, CornerRadius::same(6), Stroke::new(1.0, pal.border), StrokeKind::Inside);
                     }
                     if let Some(icon) = lead {
-                        pill_icon(&rp, pill.left() + 6.0, pill.center().y, icon, fg);
+                        pill_icon(&rp, pill.left() + 6.0, pill.center().y, icon, if r.kind == RefKind::Remote { lane_color } else { fg });
+                    } else if dot {
+                        rp.circle_filled(pos2(pill.left() + 6.0 + PILL_ICON_W / 2.0 - 1.0, pill.center().y), 3.5, lane_color);
                     }
                     rp.galley(pos2(pill.left() + 7.0 + lead_w, pill.center().y - galley.size().y / 2.0), galley, fg);
                     if has_pr {
@@ -402,8 +392,9 @@ pub fn show(
                 if let Some((bx, k)) = badge {
                     let w = badge_w(k);
                     let br = Rect::from_min_size(pos2(bx, rect.center().y - 10.0), vec2(w, 20.0));
-                    rp.rect_filled(br, CornerRadius::same(6), deepen(lane_color));
-                    rp.text(br.center(), Align2::CENTER_CENTER, badge_text(k), FontId::proportional(11.5), Color32::WHITE);
+                    rp.rect_filled(br, CornerRadius::same(6), pal.panel);
+                    rp.rect_stroke(br, CornerRadius::same(6), Stroke::new(1.0, pal.border), StrokeKind::Inside);
+                    rp.text(br.center(), Align2::CENTER_CENTER, badge_text(k), FontId::proportional(11.5), pal.text2());
                     badge_list = Some((br.intersect(cols[0]), shown.clone()));
                 }
             }
@@ -489,20 +480,19 @@ pub fn show(
             if let Some((br, list)) = badge_list {
                 let bresp = ui.interact(br, ui.scope_id().with(("badge", &c.sha)), Sense::click());
                 let sha = c.sha.clone();
-                let lane = deepen(lane_color);
                 bresp.on_hover_ui(|ui| {
                     crate::util::menu_pad(ui);
                     ui.set_min_width(220.0);
                     ui.label(RichText::new("Branches and tags on this commit").size(11.5).weak());
                     for (i, label, _) in &list {
                         let r = &tab.snap.refs[*i];
-                        let (icon, fill, fg, tip) = match r.kind {
-                            RefKind::Tag => (Icon::Tag, pal.card, pal.text2(), "Show this commit"),
-                            RefKind::Remote => (Icon::Cloud, lane, Color32::WHITE, "Switch to this branch"),
-                            RefKind::Local => (Icon::Branch, lane, Color32::WHITE, "Switch to this branch"),
+                        let (icon, icon_col, tip) = match r.kind {
+                            RefKind::Tag => (Icon::Tag, pal.text2(), "Show this commit"),
+                            RefKind::Remote => (Icon::Cloud, lane_color, "Switch to this branch"),
+                            RefKind::Local => (Icon::Branch, lane_color, "Switch to this branch"),
                         };
-                        let b = egui::Button::image_and_text(icons::image(ui.ctx(), icon, 12.0, fg), RichText::new(label).color(fg))
-                            .fill(fill)
+                        let b = egui::Button::image_and_text(icons::image(ui.ctx(), icon, 12.0, icon_col), RichText::new(label).color(pal.text))
+                            .fill(pal.panel)
                             .corner_radius(CornerRadius::same(6))
                             .min_size(vec2(ui.available_width(), 24.0));
                         if ui.add(b).on_hover_text(tip).clicked() {
@@ -837,15 +827,6 @@ pub fn commit_menu(resp: &egui::Response, tab: &RepoTab, sha: &str, on_ref: Opti
             }
         }
     });
-}
-
-/// A deeper, more saturated version of a lane colour for solid labels, so white text on it
-/// stays readable even with light pastel lanes.
-fn deepen(c: Color32) -> Color32 {
-    let mut h = egui::ecolor::Hsva::from(c);
-    h.s = (h.s * 1.2 + 0.12).min(1.0);
-    h.v = (h.v * 0.58).min(0.46);
-    h.into()
 }
 
 /// A 12 px icon in a ref label, its left edge at `x`, centred on `cy`.

@@ -1,12 +1,19 @@
-//! Colour themes. Every theme uses the same "bento" structure: a dark (or deep) canvas
-//! with separate rounded tiles on it; only the colours change.
+//! Colour themes, all laid out the Vemark way (the design system Vegit follows): a title
+//! bar in the darkest `chrome`, a `ribbon` for toolbars, `side` panels and the `panel`
+//! surface holding the content, separated by 1 px `border` hairlines rather than gaps.
+//! Vemark's own light and dark palettes are the base themes; the others are extra presets
+//! whose colours are mapped onto that structure by [`Palette::restructured`].
 
-use eframe::egui::{self, Color32, CornerRadius, Stroke, Theme};
+use eframe::egui::{self, Color32, CornerRadius, Shadow, Stroke, Theme};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ThemeChoice {
+    /// Follows the Windows light or dark mode, between [`Self::Light`] and [`Self::Dark`].
     #[default]
+    System,
+    Light,
+    Dark,
     Midnight,
     Dracula,
     Monokai,
@@ -17,7 +24,10 @@ pub enum ThemeChoice {
 }
 
 impl ThemeChoice {
-    pub const ALL: [ThemeChoice; 7] = [
+    pub const ALL: [ThemeChoice; 10] = [
+        Self::System,
+        Self::Light,
+        Self::Dark,
         Self::Midnight,
         Self::Dracula,
         Self::Monokai,
@@ -26,9 +36,16 @@ impl ThemeChoice {
         Self::Paper,
         Self::SolarizedLight,
     ];
+    /// The base themes, offered first.
+    pub const BASE: [ThemeChoice; 3] = [Self::System, Self::Light, Self::Dark];
+    /// The additional presets, offered under their own heading.
+    pub const EXTRA: [ThemeChoice; 7] = [Self::Midnight, Self::Dracula, Self::Monokai, Self::Nord, Self::Dusk, Self::Paper, Self::SolarizedLight];
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::System => "System (light or dark)",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
             Self::Midnight => "Midnight",
             Self::Dracula => "Dracula",
             Self::Monokai => "Monokai",
@@ -38,30 +55,53 @@ impl ThemeChoice {
             Self::SolarizedLight => "Solarized (light)",
         }
     }
+
+    /// The preset actually drawn: <c>System</c> becomes Light or Dark after the Windows setting.
+    pub fn resolve(self, system_dark: bool) -> ThemeChoice {
+        match self {
+            Self::System if system_dark => Self::Dark,
+            Self::System => Self::Light,
+            other => other,
+        }
+    }
+
+    fn is_vemark(self) -> bool {
+        matches!(self, Self::System | Self::Light | Self::Dark)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub dark: bool,
-    /// Background between the tiles.
+    /// Window background: the title bar with the tabs, the track of segmented controls.
     pub canvas: Color32,
-    /// Tile background.
+    /// Toolbars: the ribbon, the status bar and the active tab merging into the ribbon.
+    pub ribbon: Color32,
+    /// Side panels (branches, details) and table headers.
+    pub side: Color32,
+    /// The content surface (graph, diff, dialogs, menus); the lightest layer in light themes.
     pub panel: Color32,
-    /// Inputs, pills and headers inside a tile.
+    /// Inputs, pills and code blocks inside a surface.
     pub card: Color32,
     pub row_alt: Color32,
     pub hover: Color32,
+    /// Tinted background of a selected or toggled-on item (Vemark's accent-soft).
     pub selected: Color32,
     pub border: Color32,
     pub text: Color32,
+    /// Secondary text; always at least 4.5:1 on the surfaces, so it stays readable.
     pub muted: Color32,
     pub accent: Color32,
+    /// The accent as text or icon on `panel` or `selected`: links, the active row.
+    pub accent_ink: Color32,
     pub accent_text: Color32,
     pub added: Color32,
     pub added_bg: Color32,
     pub removed: Color32,
     pub removed_bg: Color32,
     pub warn: Color32,
+    /// Reserved for search matches, never a warning or decoration.
+    pub mark: Color32,
     pub lanes: [Color32; 8],
 }
 
@@ -73,9 +113,76 @@ const fn lanes(v: [u32; 8]) -> [Color32; 8] {
     [hex(v[0]), hex(v[1]), hex(v[2]), hex(v[3]), hex(v[4]), hex(v[5]), hex(v[6]), hex(v[7])]
 }
 
+/// Vemark light, token for token (chrome, ribbon, panel, surface, ink…).
+const VEMARK_LIGHT: Palette = Palette {
+    dark: false,
+    canvas: hex(0xe9ecf2),
+    ribbon: hex(0xf6f7fa),
+    side: hex(0xfafbfc),
+    panel: hex(0xffffff),
+    card: hex(0xf3f4f8),
+    row_alt: hex(0xf8f9fb),
+    hover: hex(0xeceef3),
+    selected: hex(0xe8ecff),
+    border: hex(0xe1e4ea),
+    text: hex(0x14171f),
+    muted: hex(0x6a7182),
+    accent: hex(0x3355ff),
+    accent_ink: hex(0x2440d6),
+    accent_text: Color32::WHITE,
+    added: hex(0x17794b),
+    added_bg: hex(0xe6f6ee),
+    removed: hex(0xb3261e),
+    removed_bg: hex(0xfdecea),
+    warn: hex(0x8a5a00),
+    mark: hex(0xffe66b),
+    lanes: lanes([0x3355ff, 0xc2410c, 0x7a3fd1, 0x0f7b55, 0xbe185d, 0x0e7490, 0xa16207, 0x5b6478]),
+};
+
+/// Vemark dark. Note `accent_text` flips to near-black: the dark accent is a light blue.
+const VEMARK_DARK: Palette = Palette {
+    dark: true,
+    canvas: hex(0x0e1016),
+    ribbon: hex(0x151821),
+    side: hex(0x161922),
+    panel: hex(0x1a1d27),
+    card: hex(0x12141b),
+    row_alt: hex(0x1d2029),
+    hover: hex(0x232733),
+    selected: hex(0x252b4a),
+    border: hex(0x2a2e3b),
+    text: hex(0xeceef4),
+    muted: hex(0x8c92a3),
+    accent: hex(0x7c93ff),
+    accent_ink: hex(0xa3b3ff),
+    accent_text: hex(0x0e1016),
+    added: hex(0x6fd6a3),
+    added_bg: hex(0x17302a),
+    removed: hex(0xff9b93),
+    removed_bg: hex(0x3a1f1f),
+    warn: hex(0xf0c56a),
+    mark: hex(0x6b5a12),
+    lanes: lanes([0x7c93ff, 0xf5a66b, 0xc9a5ff, 0x7fd6ae, 0xf472b6, 0x5ec8d8, 0xf2c94c, 0x9aa1b3]),
+};
+
+/// Placeholder for the colours the extra presets don't define: [`Palette::restructured`]
+/// derives them.
+const DERIVED: Color32 = Color32::TRANSPARENT;
+
 impl Palette {
+    /// The preset's palette. <c>System</c> gives the light one: resolve it first with
+    /// [`ThemeChoice::resolve`] to follow Windows.
     pub fn of(choice: ThemeChoice) -> Self {
+        let p = Self::source(choice);
+        if choice.is_vemark() { p } else { p.restructured(choice) }
+    }
+
+    /// The colours as each preset defines them; the extra presets' structure colours are
+    /// still [`DERIVED`] here.
+    fn source(choice: ThemeChoice) -> Self {
         match choice {
+            ThemeChoice::System | ThemeChoice::Light => VEMARK_LIGHT,
+            ThemeChoice::Dark => VEMARK_DARK,
             ThemeChoice::Midnight => Self {
                 dark: true,
                 canvas: hex(0x09090b),
@@ -95,6 +202,10 @@ impl Palette {
                 removed_bg: hex(0x3a1519),
                 warn: hex(0xff9a3c),
                 lanes: lanes([0x2d8cff, 0xff8a3d, 0x9b7bff, 0x3ecf8e, 0xff6fb5, 0xffd23f, 0x3fd0e0, 0xff5c6c]),
+                ribbon: DERIVED,
+                side: DERIVED,
+                accent_ink: DERIVED,
+                mark: DERIVED,
             },
             ThemeChoice::Dracula => Self {
                 dark: true,
@@ -115,6 +226,10 @@ impl Palette {
                 removed_bg: hex(0x4a2530),
                 warn: hex(0xffb86c),
                 lanes: lanes([0xbd93f9, 0xff79c6, 0x8be9fd, 0x50fa7b, 0xffb86c, 0xf1fa8c, 0xff5555, 0x6272a4]),
+                ribbon: DERIVED,
+                side: DERIVED,
+                accent_ink: DERIVED,
+                mark: DERIVED,
             },
             ThemeChoice::Monokai => Self {
                 dark: true,
@@ -135,6 +250,10 @@ impl Palette {
                 removed_bg: hex(0x4a1f2c),
                 warn: hex(0xfd971f),
                 lanes: lanes([0x66d9ef, 0xf92672, 0xa6e22e, 0xfd971f, 0xae81ff, 0xe6db74, 0xfd5ff0, 0x75715e]),
+                ribbon: DERIVED,
+                side: DERIVED,
+                accent_ink: DERIVED,
+                mark: DERIVED,
             },
             ThemeChoice::Nord => Self {
                 dark: true,
@@ -155,6 +274,10 @@ impl Palette {
                 removed_bg: hex(0x45303a),
                 warn: hex(0xebcb8b),
                 lanes: lanes([0x88c0d0, 0xbf616a, 0xa3be8c, 0xebcb8b, 0xb48ead, 0x81a1c1, 0xd08770, 0x8fbcbb]),
+                ribbon: DERIVED,
+                side: DERIVED,
+                accent_ink: DERIVED,
+                mark: DERIVED,
             },
             ThemeChoice::Dusk => Self {
                 dark: true,
@@ -175,6 +298,10 @@ impl Palette {
                 removed_bg: hex(0x47232b),
                 warn: hex(0xf0c05a),
                 lanes: lanes([0xf29e6b, 0x9d8cf2, 0x5fd0c0, 0xf0c05a, 0xec7fc0, 0x6fb3f2, 0xa8d86a, 0xd6a284]),
+                ribbon: DERIVED,
+                side: DERIVED,
+                accent_ink: DERIVED,
+                mark: DERIVED,
             },
             ThemeChoice::Paper => Self {
                 dark: false,
@@ -195,6 +322,10 @@ impl Palette {
                 removed_bg: hex(0xf8e0e0),
                 warn: hex(0xc77a12),
                 lanes: lanes([0x5b4bc4, 0xe06c5a, 0x2a9d8f, 0xd99a1e, 0xc24f9b, 0x3d84c6, 0x7aa63a, 0x9a6a4f]),
+                ribbon: DERIVED,
+                side: DERIVED,
+                accent_ink: DERIVED,
+                mark: DERIVED,
             },
             ThemeChoice::SolarizedLight => Self {
                 dark: false,
@@ -215,8 +346,49 @@ impl Palette {
                 removed_bg: hex(0xf8dcd6),
                 warn: hex(0xcb4b16),
                 lanes: lanes([0x268bd2, 0xd33682, 0x859900, 0xb58900, 0x6c71c4, 0x2aa198, 0xcb4b16, 0xdc322f]),
+                ribbon: DERIVED,
+                side: DERIVED,
+                accent_ink: DERIVED,
+                mark: DERIVED,
             },
         }
+    }
+
+    /// Maps an extra preset onto the Vemark structure: its canvas becomes the title bar, its
+    /// tile colour the content surface (whitened in light themes so content stands out),
+    /// ribbon and side panels sit in between. Text colours are pushed until they read at
+    /// 4.5:1 on every surface they appear on.
+    fn restructured(self, choice: ThemeChoice) -> Self {
+        let mut p = self;
+        let surface = if p.dark { p.panel } else { mix(p.panel, Color32::WHITE, 0.45) };
+        p.panel = surface;
+        p.ribbon = mix(p.canvas, surface, 0.55);
+        p.side = mix(p.canvas, surface, 0.8);
+        p.card = mix(surface, p.canvas, 0.5);
+        p.row_alt = mix(surface, p.side, 0.5);
+        p.hover = mix(surface, p.text, 0.07);
+        p.selected = mix(surface, p.accent, if p.dark { 0.2 } else { 0.13 });
+        p.muted = readable(p.muted, &[surface, p.side, p.ribbon], p.text);
+        p.accent_ink = readable(mix(p.accent, p.text, 0.25), &[p.selected, surface], p.text);
+        p.added = readable(p.added, &[p.added_bg, surface], p.text);
+        p.removed = readable(p.removed, &[p.removed_bg, surface], p.text);
+        let yellow = match choice {
+            ThemeChoice::Dracula => hex(0xf1fa8c),
+            ThemeChoice::Monokai => hex(0xe6db74),
+            ThemeChoice::Nord => hex(0xebcb8b),
+            ThemeChoice::Dusk => hex(0xf0c05a),
+            ThemeChoice::Paper => hex(0xd99a1e),
+            ThemeChoice::SolarizedLight => hex(0xb58900),
+            _ => hex(0xffd23f),
+        };
+        // As much of the theme's yellow as the text still reads on.
+        let mut t = if p.dark { 0.42 } else { 0.55 };
+        let base = if p.dark { surface } else { Color32::WHITE };
+        while t > 0.15 && contrast(p.text, mix(base, yellow, t)) < 4.5 {
+            t -= 0.03;
+        }
+        p.mark = mix(base, yellow, t);
+        p
     }
 
     pub fn lane(&self, i: usize) -> Color32 {
@@ -235,6 +407,34 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
+/// WCAG relative luminance.
+fn luminance(c: Color32) -> f32 {
+    let f = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+}
+
+/// WCAG contrast ratio between two opaque colours (1 to 21).
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// <paramref name="fg"/> moved towards <paramref name="towards"/> until it reads at 4.5:1 on
+/// every background given.
+fn readable(fg: Color32, backgrounds: &[Color32], towards: Color32) -> Color32 {
+    let mut c = fg;
+    for _ in 0..20 {
+        if backgrounds.iter().all(|b| contrast(c, *b) >= 4.5) {
+            break;
+        }
+        c = mix(c, towards, 0.12);
+    }
+    c
+}
+
 /// Interface and code fonts of a theme, as Windows font files; the first one found is used
 /// and egui's built-in fonts stay behind them for missing glyphs (emoji, symbols).
 pub struct FontChoice {
@@ -246,6 +446,7 @@ pub struct FontChoice {
 impl ThemeChoice {
     pub fn fonts(self) -> FontChoice {
         match self {
+            Self::System | Self::Light | Self::Dark => FontChoice { ui: &[INTER], code: &["CascadiaCode.ttf", "consola.ttf"], label: "Inter · Cascadia Code" },
             Self::Midnight => FontChoice { ui: &["segoeui.ttf"], code: &["CascadiaMono.ttf", "consola.ttf"], label: "Segoe UI · Cascadia Mono" },
             Self::Dracula => FontChoice { ui: &["segoeui.ttf"], code: &["CascadiaCode.ttf", "consola.ttf"], label: "Segoe UI · Cascadia Code" },
             Self::Monokai => FontChoice { ui: &["trebuc.ttf", "segoeui.ttf"], code: &["consola.ttf"], label: "Trebuchet · Consolas" },
@@ -256,6 +457,15 @@ impl ThemeChoice {
         }
     }
 }
+
+/// Name of the bundled Inter font, Vemark's interface font (SIL OFL, see assets/fonts).
+pub const INTER: &str = "Inter";
+
+/// Inter is cut in two subsets (latin, latin-ext); both are installed, in that order.
+const INTER_FILES: [(&str, &[u8]); 2] = [
+    ("Inter", include_bytes!("../assets/fonts/Inter-Latin.ttf")),
+    ("Inter-LatinExt", include_bytes!("../assets/fonts/Inter-LatinExt.ttf")),
+];
 
 fn fonts_dir() -> std::path::PathBuf {
     std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Windows".into()).join("Fonts")
@@ -273,6 +483,7 @@ fn load_font(candidates: &[&str]) -> Option<(String, Vec<u8>)> {
 
 /// Fonts offered in the settings, as (name, file). Only those present are listed.
 pub const FONT_CHOICES: &[(&str, &str)] = &[
+    ("Inter (built in)", INTER),
     ("Segoe UI", "segoeui.ttf"),
     ("Calibri", "calibri.ttf"),
     ("Candara", "Candara.ttf"),
@@ -292,7 +503,7 @@ pub const FONT_CHOICES: &[(&str, &str)] = &[
 
 pub fn installed_fonts() -> Vec<(&'static str, &'static str)> {
     let dir = fonts_dir();
-    FONT_CHOICES.iter().copied().filter(|(_, f)| dir.join(f).exists()).collect()
+    FONT_CHOICES.iter().copied().filter(|(_, f)| *f == INTER || dir.join(f).exists()).collect()
 }
 
 /// How branch lanes are coloured.
@@ -331,6 +542,8 @@ impl LaneMode {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Appearance {
     pub theme: ThemeChoice,
+    /// Whether Windows is in dark mode; decides what <c>ThemeChoice::System</c> shows.
+    pub system_dark: bool,
     pub accent: Option<[u8; 3]>,
     pub ui_font: Option<String>,
     pub code_font: Option<String>,
@@ -343,11 +556,12 @@ pub struct Appearance {
 impl Palette {
     /// The preset's palette with the person's interface colour and branch colours applied.
     pub fn build(a: &Appearance) -> Self {
-        let mut p = Palette::of(a.theme);
+        let mut p = Palette::of(a.theme.resolve(a.system_dark));
         if let Some([r, g, b]) = a.accent {
             let c = Color32::from_rgb(r, g, b);
             p.accent = c;
             p.selected = mix(c, p.panel, 0.72);
+            p.accent_ink = readable(c, &[p.selected, p.panel], p.text);
             let lum = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
             p.accent_text = if lum > 150.0 { Color32::from_rgb(0x15, 0x15, 0x18) } else { Color32::WHITE };
         }
@@ -393,13 +607,21 @@ impl Palette {
 
 /// Installs the fonts (the person's choice, or the preset's) in front of egui's defaults.
 pub fn apply_fonts(ctx: &egui::Context, a: &Appearance) {
-    let fc = a.theme.fonts();
+    let fc = a.theme.resolve(a.system_dark).fonts();
     let mut fonts = egui::FontDefinitions::default();
     let ui_override = a.ui_font.as_deref().map(|f| vec![f]);
     let code_override = a.code_font.as_deref().map(|f| vec![f]);
     let ui_list: Vec<&str> = ui_override.unwrap_or_else(|| fc.ui.to_vec());
     let code_list: Vec<&str> = code_override.unwrap_or_else(|| fc.code.to_vec());
     for (family, candidates) in [(egui::FontFamily::Proportional, ui_list), (egui::FontFamily::Monospace, code_list)] {
+        if candidates.first() == Some(&INTER) {
+            let list = fonts.families.entry(family).or_default();
+            for (k, (name, bytes)) in INTER_FILES.iter().enumerate() {
+                list.insert(k, name.to_string());
+                fonts.font_data.insert(name.to_string(), std::sync::Arc::new(egui::FontData::from_static(bytes)));
+            }
+            continue;
+        }
         if let Some((name, bytes)) = load_font(&candidates) {
             fonts.font_data.insert(name.clone(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
             fonts.families.entry(family).or_default().insert(0, name);
@@ -414,18 +636,21 @@ pub fn apply(ctx: &egui::Context, a: &Appearance) {
     let size = a.text_size.clamp(11.0, 18.0);
     let mut v = if p.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     let r = CornerRadius::same(6);
-    v.panel_fill = p.canvas;
+    v.panel_fill = p.panel;
     v.window_fill = p.panel;
     v.window_stroke = Stroke::new(1.0, p.border);
     v.window_corner_radius = CornerRadius::same(10);
-    v.menu_corner_radius = CornerRadius::same(8);
+    v.menu_corner_radius = CornerRadius::same(10);
+    // Vemark separates layers with hairlines; floating ones only get a faint shadow.
+    v.window_shadow = Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(if p.dark { 90 } else { 28 }) };
+    v.popup_shadow = Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(if p.dark { 80 } else { 22 }) };
     v.extreme_bg_color = p.card;
     v.faint_bg_color = p.row_alt;
     v.code_bg_color = p.card;
-    // Inputs sink into the canvas colour so they stay visible on tiles and on cards alike.
-    v.text_edit_bg_color = Some(p.canvas);
+    // Inputs are surface-coloured boxes with a hairline (inactive.bg_stroke), Vemark-style.
+    v.text_edit_bg_color = Some(p.panel);
     v.override_text_color = Some(p.text);
-    v.hyperlink_color = p.accent;
+    v.hyperlink_color = p.accent_ink;
     v.warn_fg_color = p.warn;
     v.error_fg_color = p.removed;
     v.selection.bg_fill = p.selected;
@@ -440,13 +665,14 @@ pub fn apply(ctx: &egui::Context, a: &Appearance) {
     // Checkboxes and slider rails use bg_fill, buttons use weak_bg_fill: a lighter
     // bg_fill keeps check boxes visible even when they sit on a card.
     w.inactive.bg_fill = mix(p.card, p.text, 0.14);
-    w.inactive.weak_bg_fill = p.card;
-    w.inactive.bg_stroke = Stroke::NONE;
+    // Secondary buttons: surface with a hairline, like the inputs.
+    w.inactive.weak_bg_fill = p.panel;
+    w.inactive.bg_stroke = Stroke::new(1.0, p.border);
     w.inactive.fg_stroke = Stroke::new(1.0, p.text);
     w.inactive.corner_radius = r;
     w.hovered.bg_fill = p.hover;
     w.hovered.weak_bg_fill = p.hover;
-    w.hovered.bg_stroke = Stroke::new(1.0, p.accent.gamma_multiply(0.6));
+    w.hovered.bg_stroke = Stroke::new(1.0, mix(p.border, p.text, 0.25));
     w.hovered.fg_stroke = Stroke::new(1.5, p.text);
     w.hovered.corner_radius = r;
     w.active.bg_fill = p.selected;
@@ -469,7 +695,7 @@ pub fn apply(ctx: &egui::Context, a: &Appearance) {
             // Interface text behaves like a desktop app's: it can't be selected by dragging.
             s.interaction.selectable_labels = false;
             s.spacing.button_padding = egui::vec2(12.0, 6.0);
-            s.spacing.interact_size.y = 28.0;
+            s.spacing.interact_size.y = 30.0;
             s.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(size));
             s.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(size));
             s.text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional(size - 2.5));

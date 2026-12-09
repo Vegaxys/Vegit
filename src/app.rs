@@ -108,7 +108,7 @@ impl Default for Settings {
             accent: None,
             ui_font: None,
             code_font: None,
-            text_size: 13.5,
+            text_size: 13.0,
             lane_mode: LaneMode::default(),
             lane_color: [0x2d, 0x8c, 0xff],
             lane_seed: 7,
@@ -133,9 +133,11 @@ pub const DEFAULT_COLUMNS: [f32; 6] = [150.0, 100.0, 220.0, 130.0, 125.0, 70.0];
 pub const COMPACT_COLUMNS: [f32; 6] = [120.0, 70.0, 220.0, 110.0, 125.0, 64.0];
 
 impl Settings {
-    pub fn appearance(&self) -> Appearance {
+    /// <paramref name="system_dark"/> is the Windows mode, for the "System" theme.
+    pub fn appearance(&self, system_dark: bool) -> Appearance {
         Appearance {
             theme: self.theme,
+            system_dark,
             accent: self.accent,
             ui_font: self.ui_font.clone(),
             code_font: self.code_font.clone(),
@@ -846,6 +848,8 @@ pub struct VegitApp {
     pub actions: Vec<Action>,
     pub screenshot: Option<ScreenshotJob>,
     applied_theme: Option<Appearance>,
+    /// Windows' dark mode as last read, so the "System" theme follows it while running.
+    system_dark: bool,
     /// The pattern actually drawn: the setting, or this launch's random pick.
     /// This launch's random graphic, gradient and noise seed, used while the setting is "Random".
     pub backdrop_pick: (crate::backdrop::Graphic, crate::backdrop::Gradient, u64),
@@ -908,6 +912,7 @@ impl VegitApp {
                 done: Arc::new(AtomicBool::new(false)),
             }),
             applied_theme: None,
+            system_dark: false,
             backdrop_pick: crate::backdrop::launch_pick(),
             next_token: 0,
             next_undo_id: 0,
@@ -1110,7 +1115,7 @@ impl VegitApp {
     }
 
     pub fn palette(&self) -> Palette {
-        Palette::build(&self.settings.appearance())
+        Palette::build(&self.settings.appearance(self.system_dark))
     }
 
     pub fn tab(&mut self) -> Option<&mut RepoTab> {
@@ -1145,7 +1150,8 @@ impl VegitApp {
     }
 
     pub fn ensure_theme(&mut self, ctx: &egui::Context) {
-        let a = self.settings.appearance();
+        self.system_dark = ctx.system_theme() == Some(egui::Theme::Dark);
+        let a = self.settings.appearance(self.system_dark);
         if self.applied_theme.as_ref() != Some(&a) {
             theme::apply(ctx, &a);
             self.applied_theme = Some(a);

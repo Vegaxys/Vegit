@@ -13,14 +13,15 @@ use crate::forge::Forge;
 use crate::git::{self, FileState, RefKind};
 use crate::icons::{self, Icon};
 use crate::theme::{self, LaneMode, Palette, ThemeChoice};
-use crate::util::{GAP, accent_button, card, fill_tile, icon_label, tile};
+use crate::util::{accent_button, card, fill_pane, icon_label, tile};
 use crate::{ui_detail, ui_graph, ui_side};
 
 /// Frames drawn before the `--screenshot` picture is taken.
 const SCREENSHOT_FRAME: u32 = 120;
-const HEADER_H: f32 = 44.0;
 /// macOS draws its own window frame and traffic lights; elsewhere the app draws them.
 const NATIVE_FRAME: bool = cfg!(target_os = "macos");
+/// Height of the ribbon's button row; the group labels sit under it (Vemark: 52 + 20).
+const RIBBON_ROW_H: f32 = 52.0;
 
 impl eframe::App for VegitApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -45,22 +46,26 @@ impl eframe::App for VegitApp {
         if ctx.input(|i| i.key_pressed(egui::Key::F9)) {
             self.shuffle_backdrop();
         }
-        // Canvas and halftone on the background layer; every frame around the tiles is
-        // transparent so the pattern shows between them.
-        let look = self.backdrop_look();
+        // The repository window is flush panels; only the home screen's tiles stand on the
+        // canvas, with the halftone between them.
+        let home = self.show_home || self.tabs.is_empty();
         let bg = ctx.layer_painter(egui::LayerId::background());
-        crate::backdrop::paint(&bg, window, &look, pal.canvas, pal.accent);
+        if home {
+            crate::backdrop::paint(&bg, window, &self.backdrop_look(), pal.canvas, pal.accent);
+        } else {
+            bg.rect_filled(window, CornerRadius::ZERO, pal.canvas);
+        }
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         if !maximized && !NATIVE_FRAME {
             resize_edges(&ctx, window);
         }
 
         egui::Panel::top("tabs")
-            .frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(egui::Margin { left: 8, right: 8, top: 6, bottom: 0 }))
+            .frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(egui::Margin { left: 10, right: 6, top: (TITLE_H - TAB_H) as i8, bottom: 0 }))
             .show_separator_line(false)
             .show(ui, |ui| self.tab_strip(ui, &pal));
 
-        if self.show_home || self.tabs.is_empty() {
+        if home {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(egui::Margin::same(24)))
                 .show(ui, |ui| self.home(ui, &pal));
@@ -125,7 +130,7 @@ impl VegitApp {
     fn tab_strip(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         // The tab strip doubles as the title bar: drag it to move the window, double-click
         // to maximize. Registered first so tabs and buttons on top of it still get clicks.
-        let bar = Rect::from_min_size(ui.max_rect().min - vec2(14.0, 8.0), vec2(ui.max_rect().width() + 28.0, 40.0));
+        let bar = Rect::from_min_size(ui.max_rect().min - vec2(10.0, TITLE_H - TAB_H), vec2(ui.max_rect().width() + 16.0, TITLE_H));
         let drag = ui.interact(bar, ui.scope_id().with("title_bar"), Sense::click_and_drag());
         if drag.drag_started() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -143,74 +148,62 @@ impl VegitApp {
                 ui.add_space(if fullscreen { 4.0 } else { 70.0 });
             } else {
                 let (r, _) = ui.allocate_exact_size(vec2(28.0, TAB_H), Sense::hover());
-                icons::paint_logo(ui.painter(), Rect::from_center_size(r.center() - vec2(0.0, 2.0), vec2(24.0, 24.0)));
+                icons::paint_logo(ui.painter(), Rect::from_center_size(r.center(), vec2(22.0, 22.0)));
                 ui.add_space(6.0);
                 let (lr, _) = ui.allocate_exact_size(vec2(44.0, TAB_H), Sense::hover());
-                ui.painter().text(lr.left_center() - vec2(0.0, 2.0), egui::Align2::LEFT_CENTER, "Vegit", egui::FontId::proportional(13.5), pal.text);
+                ui.painter().text(lr.left_center(), egui::Align2::LEFT_CENTER, "Vegit", egui::FontId::proportional(13.5), pal.text);
                 ui.add_space(14.0);
             }
 
-            // Tabs: the active one is a raised piece of the header tile below it (rounded top,
-            // flared bottom corners); the others are plain labels split by thin bars.
+            // Tabs: the active one is filled with the ribbon colour and opens into the ribbon
+            // right under it (Vemark title bar); the others are quiet labels on the chrome.
             self.active_tab_rect = None;
-            let name_font = egui::FontId::proportional(14.5);
-            let mut prev_inactive = false;
+            let name_font = egui::FontId::proportional(13.0);
+            ui.spacing_mut().item_spacing.x = 2.0;
             for i in 0..self.tabs.len() {
                 let active = i == self.active && !self.show_home;
                 let name = self.tabs[i].name.clone();
                 let text_w = ui.painter().layout_no_wrap(name.clone(), name_font.clone(), pal.text).size().x.min(220.0);
-                let pad = if active { 28.0 } else { 12.0 };
-                let w = pad + text_w + 10.0 + 22.0 + pad * 0.6;
-                if !active && prev_inactive {
-                    let (sep, _) = ui.allocate_exact_size(vec2(1.0, TAB_H), Sense::hover());
-                    ui.painter().rect_filled(Rect::from_center_size(sep.center() + vec2(0.0, -2.0), vec2(1.5, 20.0)), CornerRadius::ZERO, pal.border);
-                }
-                if active {
-                    ui.add_space(TAB_FLARE);
-                }
+                let pad = 12.0;
+                let w = pad + 16.0 + 8.0 + text_w + 8.0 + 20.0 + 6.0;
                 let (r, resp) = ui.allocate_exact_size(vec2(w, TAB_H), Sense::click());
                 if active {
-                    ui.add_space(TAB_FLARE);
-                    paint_tab_shape(ui.painter(), r, pal);
+                    ui.painter().rect_filled(r, CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, pal.ribbon);
                     self.active_tab_rect = Some(r);
                 } else if resp.hovered() {
-                    ui.painter().rect_filled(r.shrink2(vec2(0.0, 5.0)), CornerRadius::same(6), pal.hover);
+                    ui.painter().rect_filled(r.shrink2(vec2(0.0, 3.0)), CornerRadius::same(6), pal.hover);
                 }
-                prev_inactive = !active;
                 let text_col = if active { pal.text } else { pal.text2() };
+                icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + pad + 8.0, r.center().y), vec2(16.0, 16.0)), Icon::Folder, text_col);
                 let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), name_font.clone(), text_col);
                 job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
                 let g = ui.painter().layout_job(job);
-                let ty = r.center().y - g.size().y / 2.0 - 1.0;
-                ui.painter().galley(pos2(r.left() + pad, ty), g, text_col);
+                let ty = r.center().y - g.size().y / 2.0;
+                ui.painter().galley(pos2(r.left() + pad + 24.0, ty), g, text_col);
                 // Close cross at the right of the name.
-                let close = Rect::from_center_size(pos2(r.right() - pad * 0.6 - 11.0, r.center().y - 1.0), vec2(20.0, 20.0));
+                let close = Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(20.0, 20.0));
                 let cr = ui.interact(close, ui.scope_id().with(("close_tab", i)), Sense::click());
                 if cr.hovered() {
                     ui.painter().rect_filled(close, CornerRadius::same(4), pal.hover);
                 }
                 let c = close.center();
-                let xs = Stroke::new(1.5, if cr.hovered() { pal.text } else { pal.accent.gamma_multiply(0.8) });
-                ui.painter().line_segment([c - vec2(4.5, 4.5), c + vec2(4.5, 4.5)], xs);
-                ui.painter().line_segment([c + vec2(-4.5, 4.5), c + vec2(4.5, -4.5)], xs);
+                let xs = Stroke::new(1.3, if cr.hovered() { pal.text } else { pal.muted });
+                ui.painter().line_segment([c - vec2(4.0, 4.0), c + vec2(4.0, 4.0)], xs);
+                ui.painter().line_segment([c + vec2(-4.0, 4.0), c + vec2(4.0, -4.0)], xs);
                 if cr.on_hover_text("Close tab").clicked() {
                     self.actions.push(Action::CloseTab(i));
                 } else if resp.on_hover_text(name).clicked() {
                     self.actions.push(Action::SwitchTab(i));
                 }
             }
-            if prev_inactive {
-                let (sep, _) = ui.allocate_exact_size(vec2(1.0, TAB_H), Sense::hover());
-                ui.painter().rect_filled(Rect::from_center_size(sep.center() + vec2(0.0, -2.0), vec2(1.5, 20.0)), CornerRadius::ZERO, pal.border);
-            }
             // "+" opens the home screen (open, clone or create).
             let (pr, presp) = ui.allocate_exact_size(vec2(34.0, TAB_H), Sense::click());
-            let plus = Rect::from_center_size(pr.center() - vec2(0.0, 2.0), vec2(26.0, 26.0));
+            let plus = Rect::from_center_size(pr.center(), vec2(26.0, 26.0));
             if presp.hovered() || self.show_home {
                 ui.painter().rect_filled(plus, CornerRadius::same(6), if self.show_home { pal.selected } else { pal.hover });
             }
             let c = plus.center();
-            let ps = Stroke::new(1.6, pal.accent);
+            let ps = Stroke::new(1.5, pal.text2());
             ui.painter().line_segment([c - vec2(7.0, 0.0), c + vec2(7.0, 0.0)], ps);
             ui.painter().line_segment([c - vec2(0.0, 7.0), c + vec2(0.0, 7.0)], ps);
             if presp.on_hover_text("Open, clone or create a repository").clicked() {
@@ -220,6 +213,11 @@ impl VegitApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if !NATIVE_FRAME {
+                    // Title bar buttons are frameless on the chrome, like Vemark's.
+                    let w = &mut ui.visuals_mut().widgets;
+                    w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                    w.inactive.bg_stroke = Stroke::NONE;
+                    w.hovered.bg_stroke = Stroke::NONE;
                     window_buttons(ui, pal);
                     ui.add_space(6.0);
                 }
@@ -227,7 +225,7 @@ impl VegitApp {
                 if ui.add(access_btn).on_hover_text("Sign in to reach private repositories").clicked() {
                     self.actions.push(Action::Dialog(Dialog::Access(AccessForm { host: "github.com".into(), ..Default::default() })));
                 }
-                if icons::icon_button(ui, Icon::Settings, pal.text2(), pal.panel, pal.hover).on_hover_text("Settings").clicked() {
+                if icons::icon_button(ui, Icon::Settings, pal.text2(), Color32::TRANSPARENT, pal.hover).on_hover_text("Settings").clicked() {
                     self.actions.push(Action::Dialog(Dialog::Settings));
                 }
                 self.theme_menu(ui, pal);
@@ -245,13 +243,16 @@ impl VegitApp {
         ui.menu_image_text_button(icons::image(ui.ctx(), Icon::Palette, 16.0, pal.text), current.label(), |ui| {
             crate::util::menu_pad(ui);
             ui.set_min_width(330.0);
-            ui.label(RichText::new("Theme preset").weak());
             // Whole rows are clickable, not just the name.
-            for t in ThemeChoice::ALL {
-                if preset_row(ui, t, t == current, pal).clicked() {
-                    self.actions.push(Action::SetTheme(t));
-                    ui.close();
+            for (title, list) in [("Vemark", &ThemeChoice::BASE[..]), ("More themes", &ThemeChoice::EXTRA[..])] {
+                crate::util::section_title(ui, title, pal);
+                for &t in list {
+                    if preset_row(ui, t, t == current, pal).clicked() {
+                        self.actions.push(Action::SetTheme(t));
+                        ui.close();
+                    }
                 }
+                ui.add_space(4.0);
             }
             ui.separator();
             if ui.button("All appearance settings…").clicked() {
@@ -273,26 +274,26 @@ impl VegitApp {
         let columns_visible = &mut self.settings.columns_visible;
         let compact_graph = &mut self.settings.compact_graph;
         let tab = &mut self.tabs[active];
-        let g = GAP;
 
         egui::Panel::top("header")
-            .frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(egui::Margin { left: g * 2, right: g * 2, top: 0, bottom: g }))
-            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(pal.ribbon).inner_margin(egui::Margin { left: 12, right: 12, top: 4, bottom: 0 }))
+            .show_separator_line(true)
             .show(ui, |ui| {
-                // One slim tile for the whole header: repository, actions, sync, changes, search.
-                tile(pal).inner_margin(egui::Margin::symmetric(10, 2)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.set_min_height(HEADER_H);
+                // The ribbon: labelled groups of tool buttons, then sync, changes and search.
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ribbon_group(ui, pal, "Repository", |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
                         // The repository's name opens its menu (folders, history, maintenance).
-                        let name = ui.add(egui::Label::new(RichText::new(&tab.name).size(17.0).strong()).sense(Sense::click())).on_hover_text("Repository menu");
+                        let name = ui.add(egui::Label::new(RichText::new(&tab.name).size(15.0).strong()).sense(Sense::click())).on_hover_text("Repository menu");
                         egui::Popup::menu(&name).show(|ui| crate::ui_extra::repo_menu(ui, tab, &mut acts));
                         let branch = tab.snap.head_branch.clone().unwrap_or_else(|| {
                             tab.snap.head_sha.as_deref().map_or("no commits".into(), |h| format!("detached {}", git::short(h)))
                         });
                         let locals: Vec<String> = tab.snap.refs.iter().filter(|r| r.kind == RefKind::Local).map(|r| r.name.clone()).collect();
-                        let branch_icon = icons::image(ui.ctx(), Icon::Branch, 15.0, pal.accent);
-                        ui.menu_image_text_button(branch_icon, RichText::new(branch).color(pal.accent), |ui| {
+                        let branch_icon = icons::image(ui.ctx(), Icon::Branch, 15.0, pal.accent_ink);
+                        ui.menu_image_text_button(branch_icon, RichText::new(branch).color(pal.accent_ink), |ui| {
                             crate::util::menu_pad(ui);
                             // Room to breathe even with short branch names.
                             ui.set_min_width(240.0);
@@ -311,11 +312,10 @@ impl VegitApp {
                                 ui.close();
                             }
                         });
-                        divider(ui, pal);
+                    });
 
-                        // Actions: icons above labels, like a classic git toolbar.
-                        ui.spacing_mut().item_spacing.x = 1.0;
-                        let has_head = tab.snap.head_sha.is_some();
+                    // Actions: icons above labels, like a classic git toolbar.
+                    let has_head = tab.snap.head_sha.is_some();
                         let tb = |ui: &mut egui::Ui, icon: Icon, label: &str, on: bool| icons::tool_button(ui, icon, label, on, pal.text, pal.hover);
                         // Undo names what it takes back; with nothing recorded it can still undo
                         // the last commit. A pushed action is greyed with the reason.
@@ -328,6 +328,7 @@ impl VegitApp {
                                 ("Undo".to_string(), has_head && !pushed, tip.to_string())
                             }
                         };
+                        ribbon_group(ui, pal, "Undo", |ui| {
                         if tb(ui, Icon::Undo, &undo_label, undo_on && !busy).on_hover_text(undo_tip).clicked() {
                             acts.push(Action::UndoLast);
                         }
@@ -335,6 +336,8 @@ impl VegitApp {
                         if tb(ui, Icon::Redo, &redo_label, !tab.redo.is_empty() && !busy).on_hover_text("Bring back what Undo took back (Ctrl+Y)").clicked() {
                             acts.push(Action::Redo);
                         }
+                        });
+                        ribbon_group(ui, pal, "Sync", |ui| {
                         if tb(ui, Icon::Fetch, "Fetch", !busy).on_hover_text("Download what's new from all remotes").clicked() {
                             acts.push(Action::Fetch);
                         }
@@ -375,6 +378,8 @@ impl VegitApp {
                                 ui.close();
                             }
                         });
+                        });
+                        ribbon_group(ui, pal, "Branches", |ui| {
                         if tb(ui, Icon::Branch, "Branch", true).on_hover_text("Create a new branch from where you are").clicked() {
                             acts.push(Action::Dialog(Dialog::NewBranch { at: None, name: String::new(), checkout: true }));
                         }
@@ -384,8 +389,13 @@ impl VegitApp {
                         if tb(ui, Icon::Pop, "Pop", !tab.snap.stashes.is_empty()).on_hover_text("Bring back the last stash").clicked() {
                             acts.push(Action::Git { label: "Stash popped".into(), args: vec!["stash".into(), "pop".into()], background: false });
                         }
+                        });
+                        ribbon_group(ui, pal, "Tools", |ui| {
                         if tb(ui, Icon::Terminal, "Terminal", !tab.is_sample()).on_hover_text("Open a terminal here").clicked() {
                             acts.push(Action::OpenTerminal);
+                        }
+                        if tb(ui, Icon::FolderOpen, "Open folder", true).on_hover_text("Open the folder").clicked() {
+                            acts.push(Action::OpenInExplorer(None));
                         }
                         // The current branch has a pull request: one click opens it.
                         let branch_pr = match (&tab.prs, &tab.snap.head_branch) {
@@ -402,10 +412,11 @@ impl VegitApp {
                                 acts.push(Action::OpenPrView(number));
                             }
                         }
-                        ui.spacing_mut().item_spacing.x = g as f32;
-                        divider(ui, pal);
+                        });
 
                         // Sync and changes, as compact numbers.
+                        ribbon_group(ui, pal, "Status", |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
                         match tab.snap.current_ref().and_then(|r| r.upstream.clone().map(|u| (u, r.ahead, r.behind))) {
                             Some((up, ahead, behind)) => {
                                 let ahead_col = if ahead > 0 { pal.accent } else { pal.muted };
@@ -419,19 +430,19 @@ impl VegitApp {
                                 ui.label(RichText::new("local only").color(pal.muted)).on_hover_text("This branch has no remote branch yet; Push creates it.");
                             }
                         }
-                        divider(ui, pal);
+                        ui.add_space(6.0);
                         let st = &tab.snap.status;
-                        ui.label(RichText::new((st.unstaged.len() + st.staged.len()).to_string()).size(17.0).strong());
+                        ui.label(RichText::new((st.unstaged.len() + st.staged.len()).to_string()).size(15.0).strong());
                         ui.label(RichText::new(format!("changes · {} staged", st.staged.len())).size(12.0).color(pal.muted));
+                        });
 
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if icons::icon_button(ui, Icon::FolderOpen, pal.text, pal.card, pal.hover).on_hover_text("Open the folder").clicked() {
-                                acts.push(Action::OpenInExplorer(None));
-                            }
-                            if icons::icon_button(ui, Icon::Refresh, pal.text, pal.card, pal.hover).on_hover_text("Refresh (F5)").clicked() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        ribbon_group(ui, pal, "Find", |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if icons::icon_button(ui, Icon::Refresh, pal.text2(), Color32::TRANSPARENT, pal.hover).on_hover_text("Refresh (F5)").clicked() {
                                 acts.push(Action::Refresh);
                             }
-                            let width = (ui.available_width() - 130.0).clamp(60.0, 240.0);
+                            let width = (ui.available_width() - 130.0).clamp(60.0, 260.0);
                             let field = crate::util::search_field(ui, &mut tab.search, "Find commits", width, pal);
                             // Search by message, author, changed text or file path (doc §Chercher).
                             crate::ui_extra::search_mode(ui, tab, &field, &mut acts);
@@ -440,7 +451,7 @@ impl VegitApp {
                 });
 
                 if let Some(op) = tab.snap.pending {
-                    ui.add_space(g as f32);
+                    ui.add_space(4.0);
                     egui::Frame::new()
                         .fill(pal.warn.gamma_multiply(0.18))
                         .stroke(Stroke::new(1.0, pal.warn))
@@ -475,27 +486,21 @@ impl VegitApp {
                         });
                 }
                 if tab.snap.bisect.is_some() {
-                    ui.add_space(g as f32);
+                    ui.add_space(4.0);
                     crate::ui_extra::bisect_banner(ui, tab, pal, &mut acts);
                 }
                 if tab.snap.lfs.used && !tab.snap.lfs.installed {
-                    ui.add_space(g as f32);
+                    ui.add_space(4.0);
                     crate::ui_big::lfs_banner(ui, tab, pal, &mut acts);
                 }
             });
 
-        // The active tab and the header tile are one piece: hide the tile's top border
-        // under the tab.
-        if let Some(t) = self.active_tab_rect {
-            let y = t.bottom();
-            ui.painter().rect_filled(Rect::from_min_max(pos2(t.left() + 1.0, y - 1.0), pos2(t.right() - 1.0, y + 1.5)), CornerRadius::ZERO, pal.panel);
-        }
-
         egui::Panel::bottom("statusbar")
-            .frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(egui::Margin { left: 12, right: 12, top: 0, bottom: 4 }))
-            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(pal.ribbon).inner_margin(egui::Margin::symmetric(12, 0)))
+            .show_separator_line(true)
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.set_min_height(28.0);
                     let where_ = tab.path.as_ref().map_or("Built-in sample project (read-only)".to_string(), |p| p.display().to_string());
                     ui.label(RichText::new(where_).size(11.5).color(pal.muted));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -513,26 +518,25 @@ impl VegitApp {
                 });
             });
 
-        let side_frame = |left: i8, right: i8| egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(egui::Margin { left, right, top: 0, bottom: g });
         // The pull request view takes the whole width: no sidebar, the pull request in the
         // centre and its people on the right.
         let pr_open = tab.pr_view.is_some();
         if !pr_open {
             egui::Panel::left("sidebar")
-                .default_size(260.0)
+                .default_size(248.0)
                 .size_range(190.0..=440.0)
-                .show_separator_line(false)
-                .frame(side_frame(g * 2, 0))
-                .show(ui, |ui| fill_tile(ui, pal, |ui| ui_side::show(ui, tab, pal, &mut acts)));
+                .show_separator_line(true)
+                .frame(egui::Frame::new())
+                .show(ui, |ui| fill_pane(ui, pal.side, |ui| ui_side::show(ui, tab, pal, &mut acts)));
         }
 
         egui::Panel::right("details")
             .default_size(380.0)
             .size_range(290.0..=660.0)
-            .show_separator_line(false)
-            .frame(side_frame(0, g * 2))
+            .show_separator_line(true)
+            .frame(egui::Frame::new())
             .show(ui, |ui| {
-                fill_tile(ui, pal, |ui| {
+                fill_pane(ui, pal.side, |ui| {
                     if pr_open {
                         crate::ui_pr::side(ui, tab, pal, &mut acts);
                     } else {
@@ -542,9 +546,9 @@ impl VegitApp {
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(egui::Margin { left: g, right: g, top: 0, bottom: g }))
+            .frame(egui::Frame::new())
             .show(ui, |ui| {
-                fill_tile(ui, pal, |ui| {
+                fill_pane(ui, pal.panel, |ui| {
                     if pr_open {
                         crate::ui_pr::main(ui, tab, pal, &mut acts);
                     } else if tab.loading {
@@ -1133,6 +1137,11 @@ fn preset_row(ui: &mut egui::Ui, t: ThemeChoice, selected: bool, pal: &Palette) 
     }
     let sw = Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - 9.0), vec2(64.0, 18.0));
     p.rect_filled(sw, CornerRadius::same(9), tp.canvas);
+    if t == ThemeChoice::System {
+        // Both base themes, half and half: the one shown depends on Windows.
+        let dark = Palette::of(ThemeChoice::Dark);
+        p.rect_filled(Rect::from_min_max(sw.center_top(), sw.max), CornerRadius { nw: 0, sw: 0, ne: 9, se: 9 }, dark.canvas);
+    }
     for (k, col) in [tp.panel, tp.accent, tp.lane(1), tp.lane(2)].iter().enumerate() {
         p.circle_filled(pos2(sw.left() + 10.0 + k as f32 * 15.0, sw.center().y), 5.5, *col);
     }
@@ -1189,9 +1198,13 @@ fn settings_dialog(ui: &mut egui::Ui, s: &mut Settings, identity: Option<&git::I
             ui.label(RichText::new("Theme preset").strong());
             ui.label(RichText::new("The starting point; the options below adjust it.").size(12.0).color(pal.muted));
             ui.add_space(4.0);
-            for t in ThemeChoice::ALL {
-                if preset_row(ui, t, s.theme == t, pal).clicked() {
-                    s.theme = t;
+            for (title, list) in [("Vemark", &ThemeChoice::BASE[..]), ("More themes", &ThemeChoice::EXTRA[..])] {
+                ui.add_space(4.0);
+                crate::util::section_title(ui, title, pal);
+                for &t in list {
+                    if preset_row(ui, t, s.theme == t, pal).clicked() {
+                        s.theme = t;
+                    }
                 }
             }
         });
@@ -1265,7 +1278,7 @@ fn settings_dialog(ui: &mut egui::Ui, s: &mut Settings, identity: Option<&git::I
         card(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new("Background").strong());
-            ui.label(RichText::new("A halftone pattern behind the tiles, in the interface colour.").size(12.0).color(pal.muted));
+            ui.label(RichText::new("A halftone pattern behind the home screen's tiles, in the interface colour.").size(12.0).color(pal.muted));
             ui.add_space(4.0);
             egui::CollapsingHeader::new(RichText::new("Advanced background settings").color(pal.text2()))
                 .id_salt("bg_advanced")
@@ -1543,61 +1556,29 @@ fn home_tile(ui: &mut egui::Ui, pal: &Palette, row: &str, body: impl FnOnce(&mut
     });
 }
 
-/// Height of the tab strip; tabs touch the header tile right below it.
-const TAB_H: f32 = 36.0;
-/// Radius of the curves where the active tab flares into the header tile.
-const TAB_FLARE: f32 = 8.0;
+/// Height of the title bar (Vemark: 40) and of the tabs standing on its bottom edge (32).
+const TITLE_H: f32 = 40.0;
+const TAB_H: f32 = 32.0;
 
-/// The active tab: rounded top corners and inverted curves at the bottom, so it flows into
-/// the header tile like a folder tab. Filled with the tile colour and outlined like it.
-fn paint_tab_shape(p: &egui::Painter, r: Rect, pal: &Palette) {
-    use egui::epaint::{Mesh, PathShape};
-    let (l, rt, t, b) = (r.left(), r.right(), r.top(), r.bottom());
-    let top_r = 8.0;
-    let f = TAB_FLARE;
-    // Body.
-    p.rect_filled(Rect::from_min_max(pos2(l, t), pos2(rt, b + 1.0)), CornerRadius { nw: top_r as u8, ne: top_r as u8, sw: 0, se: 0 }, pal.panel);
-    // Flares: a fan from the bottom corner to a quarter circle bulging toward it.
-    let arc = |cx: f32, cy: f32, a0: f32, a1: f32| -> Vec<egui::Pos2> {
-        (0..=10).map(|k| {
-            let a = a0 + (a1 - a0) * k as f32 / 10.0;
-            pos2(cx + f * a.cos(), cy + f * a.sin())
-        }).collect()
-    };
-    use std::f32::consts::{FRAC_PI_2, PI};
-    let left_arc = arc(l - f, b - f, FRAC_PI_2, 0.0); // from (l-f, b) to (l, b-f)
-    let right_arc = arc(rt + f, b - f, FRAC_PI_2, PI); // from (rt+f, b) to (rt, b-f)
-    for (corner, pts) in [(pos2(l, b), &left_arc), (pos2(rt, b), &right_arc)] {
-        let mut mesh = Mesh::default();
-        mesh.colored_vertex(corner, pal.panel);
-        for q in pts.iter() {
-            mesh.colored_vertex(*q, pal.panel);
-        }
-        for k in 1..pts.len() as u32 {
-            mesh.add_triangle(0, k, k + 1);
-        }
-        p.add(egui::Shape::mesh(mesh));
-    }
-    // Outline: left flare, up, over the top, down, right flare.
-    let mut outline: Vec<egui::Pos2> = left_arc.clone();
-    outline.push(pos2(l, t + top_r));
-    outline.extend((0..=6).map(|k| {
-        let a = PI + FRAC_PI_2 * k as f32 / 6.0;
-        pos2(l + top_r + top_r * a.cos(), t + top_r + top_r * a.sin())
-    }));
-    outline.extend((0..=6).map(|k| {
-        let a = PI + FRAC_PI_2 + FRAC_PI_2 * k as f32 / 6.0;
-        pos2(rt - top_r + top_r * a.cos(), t + top_r + top_r * a.sin())
-    }));
-    outline.push(pos2(rt, b - f));
-    outline.extend(right_arc.iter().rev().copied());
-    p.add(PathShape::line(outline, Stroke::new(1.0, pal.border)));
-}
-
-/// Thin vertical line between groups of the header.
-fn divider(ui: &mut egui::Ui, pal: &Palette) {
-    let (r, _) = ui.allocate_exact_size(vec2(1.0, 26.0), Sense::hover());
-    ui.painter().rect_filled(r, CornerRadius::ZERO, pal.border);
+/// One labelled ribbon group: its controls on a row, the name centred under them, and a
+/// hairline on its right that separates it from the next group.
+fn ribbon_group<R>(ui: &mut egui::Ui, pal: &Palette, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let inner = ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let row = ui.horizontal(|ui| {
+            ui.set_min_height(RIBBON_ROW_H);
+            ui.spacing_mut().item_spacing.x = 2.0;
+            add(ui)
+        });
+        let w = row.response.rect.width();
+        let (r, _) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
+        ui.painter().text(pos2(r.center().x, r.top() + 9.0), Align2::CENTER_CENTER, label, egui::FontId::proportional(11.0), pal.muted);
+        row.inner
+    });
+    let r = inner.response.rect;
+    let (sep, _) = ui.allocate_exact_size(vec2(17.0, r.height()), Sense::hover());
+    ui.painter().vline(sep.center().x, (r.top() + 6.0)..=(r.bottom() - 6.0), Stroke::new(1.0, pal.border));
+    inner.inner
 }
 
 /// Cancel / confirm buttons at the bottom of a dialog. Returns true when confirmed.

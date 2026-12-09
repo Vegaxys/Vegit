@@ -561,8 +561,9 @@ fn section_full(
     let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), state_id, default_open);
     let header = ui.horizontal(|ui| {
         state.show_toggle_button(ui, chevron(pal.text2()));
-        ui.add(icons::image(ui.ctx(), icon, 16.0, pal.text2()));
-        let label = ui.add(egui::Label::new(RichText::new(title).strong().color(pal.text)).sense(egui::Sense::click()));
+        ui.add(icons::image(ui.ctx(), icon, 14.0, pal.text2()));
+        // Vemark section label: small spaced capitals.
+        let label = ui.add(egui::Label::new(RichText::new(title.to_uppercase()).size(10.5).strong().extra_letter_spacing(0.6).color(pal.text2())).sense(egui::Sense::click()));
         if label.clicked() {
             state.toggle(ui);
         }

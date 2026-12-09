@@ -1245,3 +1245,25 @@ fn pull_request_coauthors_come_from_commit_trailers() {
     assert_eq!(crate::pr::coauthors_of(msg), ["Claude <noreply@anthropic.com>", "Ana <ana@example.com>"]);
     assert!(crate::pr::coauthors_of("No trailer here").is_empty());
 }
+
+// Themes: every preset, base or extra, keeps Vemark's readability rules once mapped.
+use crate::theme::{Palette, ThemeChoice, contrast};
+
+#[test]
+fn every_theme_keeps_secondary_text_and_search_marks_readable() {
+    for t in ThemeChoice::ALL {
+        let p = Palette::of(t);
+        for (what, bg) in [("panel", p.panel), ("side", p.side), ("ribbon", p.ribbon)] {
+            assert!(contrast(p.muted, bg) >= 4.5, "{t:?}: muted on {what} reads at {:.2}", contrast(p.muted, bg));
+        }
+        assert!(contrast(p.text, p.mark) >= 4.5, "{t:?}: text on a search mark reads at {:.2}", contrast(p.text, p.mark));
+        assert!(contrast(p.accent_ink, p.selected) >= 4.5, "{t:?}: accent ink on a selected row reads at {:.2}", contrast(p.accent_ink, p.selected));
+    }
+}
+
+#[test]
+fn system_theme_follows_windows_between_light_and_dark() {
+    assert_eq!(ThemeChoice::System.resolve(true), ThemeChoice::Dark);
+    assert_eq!(ThemeChoice::System.resolve(false), ThemeChoice::Light);
+    assert_eq!(ThemeChoice::Nord.resolve(false), ThemeChoice::Nord);
+}
