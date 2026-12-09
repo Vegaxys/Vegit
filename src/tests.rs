@@ -760,6 +760,63 @@ fn conflict_blocks_are_parsed_and_resolved_one_by_one() {
     assert!(matches!(conflict::parse("<<<<<<< HEAD\nunfinished\n").as_slice(), [Segment::Text(_)]));
 }
 
+/// Lines picked one by one come out in click order with their own line endings; "both" works
+/// in either order; the lines that differ and where each card sits are known.
+#[test]
+fn picked_lines_both_orders_and_card_positions() {
+    use crate::conflict::Side;
+    let text = "a\r\n<<<<<<< HEAD\r\none\r\ntwo\r\n=======\r\ntwo\r\nthree\r\n>>>>>>> feature\r\nz\r\n";
+    let segs = conflict::parse(text);
+    let b = conflict::blocks(&segs)[0].clone();
+    assert_eq!(conflict::picked_text(&b, &[(Side::Theirs, 1), (Side::Ours, 0)]), "three\r\none\r\n");
+    assert_eq!(conflict::resolve(&segs, 0, &Choice::Text(conflict::picked_text(&b, &[(Side::Theirs, 1)]))), "a\r\nthree\r\nz\r\n");
+    assert_eq!(conflict::resolve(&segs, 0, &Choice::BothTheirsFirst), "a\r\ntwo\r\nthree\r\none\r\ntwo\r\nz\r\n");
+    assert_eq!(conflict::differing_lines(&b.ours, &b.theirs), vec![true, false]);
+    assert_eq!(conflict::start_lines(&segs), vec![1, 2, 9]);
+    // The last line of a file without a newline still ends up on its own line.
+    let segs = conflict::parse("<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> f\n");
+    let b = conflict::blocks(&segs)[0].clone();
+    let b = conflict::Block { theirs: "y".into(), ..b };
+    assert_eq!(conflict::picked_text(&b, &[(Side::Theirs, 0), (Side::Ours, 0)]), "y\nx\n");
+}
+
+/// A file deleted on one side or a binary file has no markers: the view must know which
+/// choice it allows, and keeping the deleting side must delete the file.
+#[test]
+fn deleted_and_binary_conflicts_are_told_apart() {
+    use crate::conflict::{FileKind, Side};
+    let dir = temp_repo("conflict-kinds");
+    write(&dir, "gone.txt", "line\n");
+    std::fs::write(dir.join("pic.bin"), b"\0one").unwrap();
+    write(&dir, "text.txt", "line\n");
+    g(&dir, &["add", "."]);
+    g(&dir, &["commit", "-q", "-m", "base"]);
+    g(&dir, &["switch", "-q", "-c", "feature"]);
+    g(&dir, &["rm", "-q", "gone.txt"]);
+    std::fs::write(dir.join("pic.bin"), b"\0feature").unwrap();
+    write(&dir, "text.txt", "feature\n");
+    g(&dir, &["commit", "-q", "-am", "feature"]);
+    g(&dir, &["switch", "-q", "main"]);
+    write(&dir, "gone.txt", "changed\n");
+    std::fs::write(dir.join("pic.bin"), b"\0main").unwrap();
+    write(&dir, "text.txt", "main\n");
+    g(&dir, &["commit", "-q", "-am", "main"]);
+    assert!(git::run(&dir, &["merge", "feature"]).is_err());
+
+    let kind = |p: &str| conflict::file_kind(&conflict::stages(&dir, p), &std::fs::read(dir.join(p)).unwrap_or_default());
+    assert_eq!(kind("gone.txt"), FileKind::Deleted(Side::Theirs));
+    assert_eq!(kind("pic.bin"), FileKind::Binary);
+    assert_eq!(kind("text.txt"), FileKind::Text);
+    assert!(!conflict::stages(&dir, "gone.txt").has(Side::Theirs));
+
+    // What "Delete it, as feature did" runs: the path is resolved and gone.
+    g(&dir, &["rm", "-q", "--", "gone.txt"]);
+    assert!(!dir.join("gone.txt").exists());
+    assert_eq!(conflict::stages(&dir, "gone.txt"), conflict::Stages::default());
+    assert_eq!(kind("gone.txt"), FileKind::Text, "no longer conflicted");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A real merge conflict made through Vegit's git carries the original (zdiff3), and the
 /// sides are named after the branches.
 #[test]

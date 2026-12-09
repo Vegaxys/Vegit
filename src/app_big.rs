@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 
 use super::{Action, Dialog, JobDone, OpKind, Role, Task, ToastKind, VegitApp};
-use crate::conflict::{self, Segment};
+use crate::conflict::{self, FileKind, Segment, Side};
 use crate::git::{self, FileState};
 use crate::lfs;
 use crate::rewrite::{self, Change, HistoryCommit, PlanItem};
@@ -42,7 +42,28 @@ pub struct ConflictView {
     pub names: (String, String),
     /// Block being edited by hand, and its text.
     pub editing: Option<(usize, String)>,
+    /// Lines picked one by one in a block, in click order: (block, picks).
+    pub picks: Option<(usize, Vec<(Side, usize)>)>,
+    pub kind: FileKind,
     pub show_base: bool,
+    /// Every line of the file around the cards, not only a few lines of context.
+    pub whole_file: bool,
+}
+
+impl ConflictView {
+    /// A view of `path` waiting for the file to be read.
+    pub fn loading(path: String) -> Self {
+        Self { path, segs: None, total: 0, names: Default::default(), editing: None, picks: None, kind: FileKind::Text, show_base: false, whole_file: false }
+    }
+}
+
+/// A conflicted file as read on the worker.
+#[derive(Clone, Debug)]
+pub struct ConflictFile {
+    pub segs: Vec<Segment>,
+    /// Branch names for (what git calls ours, theirs).
+    pub names: (String, String),
+    pub kind: FileKind,
 }
 
 /// The "Open in a separate folder" window.
@@ -77,11 +98,19 @@ pub(super) fn rewrite_steps(repo: &Path, kind: RewriteKind) -> Result<Vec<Step>,
 }
 
 /// Reads a conflicted file and names its sides (worker thread).
-pub(super) fn read_conflict(repo: &Path, path: &str, pending: Option<git::PendingOp>) -> Result<(Vec<Segment>, (String, String)), String> {
-    let text = std::fs::read(repo.join(path)).map_err(|e| format!("{path}: {e}"))?;
-    let segs = conflict::parse(&String::from_utf8_lossy(&text));
-    let first = conflict::blocks(&segs).first().map(|b| (b.ours_label.clone(), b.theirs_label.clone())).unwrap_or_default();
-    Ok((segs, conflict::side_names(repo, pending, &first.0, &first.1)))
+pub(super) fn read_conflict(repo: &Path, path: &str, pending: Option<git::PendingOp>) -> Result<ConflictFile, String> {
+    let stages = conflict::stages(repo, path);
+    let bytes = match std::fs::read(repo.join(path)) {
+        Ok(b) => b,
+        // Deleted on one side: git may leave no file at all, which is a choice to show too.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && stages != conflict::Stages::default() => Vec::new(),
+        Err(e) => return Err(format!("{path}: {e}")),
+    };
+    let kind = conflict::file_kind(&stages, &bytes);
+    let segs = if kind == FileKind::Binary { Vec::new() } else { conflict::parse(&String::from_utf8_lossy(&bytes)) };
+    // Without markers (a deleted or binary file) git's own words stand in for the labels.
+    let first = conflict::blocks(&segs).first().map(|b| (b.ours_label.clone(), b.theirs_label.clone())).unwrap_or_else(|| ("HEAD".into(), "the other side".into()));
+    Ok(ConflictFile { names: conflict::side_names(repo, pending, &first.0, &first.1), segs, kind })
 }
 
 impl VegitApp {
@@ -164,6 +193,7 @@ impl VegitApp {
                 let left = conflict::count(&conflict::parse(&text));
                 let path = cv.path.clone();
                 cv.editing = None;
+                cv.picks = None;
                 let mut steps = vec![Step::Backup(vec![path.clone()]), Step::Write(path.clone(), text)];
                 // The last block: the file is resolved, mark it so (git add).
                 if left == 0 {
@@ -172,13 +202,32 @@ impl VegitApp {
                 let ok = Some(if left == 0 { format!("{path} resolved") } else { format!("{left} conflict{} left in {path}", if left == 1 { "" } else { "s" }) });
                 self.send(Task::Steps { repo: repo.clone(), label: "Resolve".into(), ok_text: ok, steps, what: Some(("conflict choice".into(), ResetMode::Keep)), kind: OpKind::Plain, role: Role::New });
                 if left == 0 {
-                    if let Some(t) = self.tab() {
-                        t.conflict = None;
-                        t.diff = None;
-                    }
+                    self.show_next_conflict(&path);
                 } else {
                     self.open_conflict(path);
                 }
+                self.send(Task::Reload { repo });
+            }
+            Action::ResolveConflict(path, ours) => {
+                let Some(repo) = self.active_path() else { return self.sample_refusal(ctx) };
+                let side = if ours { Side::Ours } else { Side::Theirs };
+                let mut steps = vec![Step::Backup(vec![path.clone()])];
+                // Keeping the side that deleted the file deletes it; checkout would find nothing.
+                let ok = if conflict::stages(&repo, &path).has(side) {
+                    let flag = if ours { "--ours" } else { "--theirs" };
+                    steps.push(git_step(&["checkout", flag, "--", &path]));
+                    steps.push(git_step(&["add", "--", &path]));
+                    let name = self.tab().and_then(|t| t.conflict.as_ref()).filter(|c| c.path == path).map(|c| if ours { c.names.0.clone() } else { c.names.1.clone() });
+                    match name {
+                        Some(n) => format!("{path}: kept {n}'s version"),
+                        None => format!("{path}: kept {} version", if ours { "your" } else { "their" }),
+                    }
+                } else {
+                    steps.push(git_step(&["rm", "-q", "--", &path]));
+                    format!("{path} deleted")
+                };
+                self.send(Task::Steps { repo: repo.clone(), label: "Resolve".into(), ok_text: Some(ok), steps, what: Some(("keep one version".into(), ResetMode::Keep)), kind: OpKind::Plain, role: Role::New });
+                self.show_next_conflict(&path);
                 self.send(Task::Reload { repo });
             }
             Action::RecreateConflict(path) => {
@@ -283,9 +332,26 @@ impl VegitApp {
             Some(cv) if cv.path == path => (cv.total, cv.names.clone()),
             _ => (0, Default::default()),
         };
-        let keep_base = t.conflict.as_ref().is_some_and(|c| c.show_base);
-        t.conflict = Some(ConflictView { path: path.clone(), segs: None, total, names, editing: None, show_base: keep_base });
+        // The view's switches stay as the person left them from one file to the next.
+        let (show_base, whole_file) = t.conflict.as_ref().map_or((false, false), |c| (c.show_base, c.whole_file));
+        t.conflict = Some(ConflictView { total, names, show_base, whole_file, ..ConflictView::loading(path.clone()) });
         self.send(Task::Conflict { repo, path, pending });
+    }
+
+    /// Once `path` is resolved, the view moves on to the next conflicted file, or closes when
+    /// none is left. Does nothing when the view shows another file (a choice from the list).
+    fn show_next_conflict(&mut self, path: &str) {
+        let Some(t) = self.tab() else { return };
+        if t.conflict.as_ref().is_none_or(|c| c.path != path) {
+            return;
+        }
+        // The status is from before this choice: `path` is still listed, so skip it.
+        let next = t.snap.status.unstaged.iter().find(|f| f.state == FileState::Conflicted && f.path != path).cloned();
+        t.conflict = None;
+        t.diff = None;
+        if let Some(file) = next {
+            self.actions.push(Action::OpenDiff(super::DiffSource::Unstaged, file));
+        }
     }
 
     /// Opens a worktree's folder as a tab right after its repository's tab.

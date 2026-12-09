@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke};
 
 use crate::app::{Action, Dialog, RepoTab};
-use crate::conflict::{self, Choice};
+use crate::conflict::{self, Choice, FileKind, Segment, Side};
 use crate::git::{self, FileChange, RefKind};
 use crate::lfs;
 use crate::rewrite::{self, Change};
@@ -212,24 +212,50 @@ fn short_label(c: Change) -> &'static str {
 // Conflicts
 // ---------------------------------------------------------------------------------------------
 
-/// A conflicted file as cards: both versions side by side, named after the branches.
+/// Lines of the file shown above and below each card while the whole file is hidden.
+const CONTEXT_LINES: usize = 3;
+/// Width of the gutter where a picked line shows its number.
+const PICK_GUTTER: f32 = 24.0;
+
+/// A conflicted file as cards: both versions side by side, named after the branches, between a
+/// few numbered lines of the file. Lines can be picked one by one, in the order wanted; a whole
+/// side can win at once. A deleted or binary file gets the one choice it allows instead.
 pub fn conflict_view(ui: &mut egui::Ui, tab: &mut RepoTab, pal: &Palette, acts: &mut Vec<Action>) {
     let Some(cv) = tab.conflict.as_mut() else { return };
     let path = cv.path.clone();
+    let (ours, theirs) = cv.names.clone();
+    let text_file = cv.kind == FileKind::Text;
     ui.horizontal(|ui| {
         if ui.button("← Back").clicked() {
             acts.push(Action::CloseConflict);
         }
         ui.label(RichText::new(&path).strong());
-        if let Some(segs) = &cv.segs {
+        if let Some(segs) = cv.segs.as_ref().filter(|_| text_file) {
             let left = conflict::count(segs);
             ui.label(RichText::new(format!("{left} of {} conflict{} left", cv.total.max(left), if cv.total == 1 { "" } else { "s" })).color(pal.warn));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if text_file && cv.segs.is_some() {
+                ui.menu_button("Keep a whole side", |ui| {
+                    if ui.button(format!("All of {ours}'s version")).clicked() {
+                        acts.push(Action::ResolveConflict(path.clone(), true));
+                        ui.close();
+                    }
+                    if ui.button(format!("All of {theirs}'s version")).clicked() {
+                        acts.push(Action::ResolveConflict(path.clone(), false));
+                        ui.close();
+                    }
+                })
+                .response
+                .on_hover_text("Every conflict of this file at once; the file is then marked resolved");
+            }
             if ui.button("Open in my merge tool").on_hover_text("git mergetool: the tool set in git's merge.tool").clicked() {
                 acts.push(Action::OpenMergeTool(path.clone()));
             }
-            ui.checkbox(&mut cv.show_base, "Show the original").on_hover_text("The version before both changes (zdiff3)");
+            if text_file {
+                ui.checkbox(&mut cv.whole_file, "Whole file").on_hover_text("Every line around the cards, not only a few");
+                ui.checkbox(&mut cv.show_base, "Show the original").on_hover_text("The version before both changes (zdiff3)");
+            }
         });
     });
     ui.add_space(6.0);
@@ -237,8 +263,42 @@ pub fn conflict_view(ui: &mut egui::Ui, tab: &mut RepoTab, pal: &Palette, acts: 
         crate::ui_detail::loading(ui, "Reading the conflicts…");
         return;
     };
-    let blocks = conflict::blocks(&segs);
-    if blocks.is_empty() {
+    match cv.kind {
+        FileKind::Deleted(by) => {
+            let (deleter, keeper) = if by == Side::Ours { (&ours, &theirs) } else { (&theirs, &ours) };
+            card(ui, pal, |ui| {
+                ui.label(RichText::new("Deleted on one side, changed on the other").strong());
+                ui.label(RichText::new(format!("{deleter} deleted this file; {keeper} changed it.")).color(pal.muted));
+                ui.horizontal(|ui| {
+                    // ResolveConflict keeps one of git's sides; keeping the deleting side deletes.
+                    if ui.button(format!("Keep the file ({keeper}'s version)")).clicked() {
+                        acts.push(Action::ResolveConflict(path.clone(), by == Side::Theirs));
+                    }
+                    if ui.button(format!("Delete it, as {deleter} did")).clicked() {
+                        acts.push(Action::ResolveConflict(path.clone(), by == Side::Ours));
+                    }
+                });
+            });
+            return;
+        }
+        FileKind::Binary => {
+            card(ui, pal, |ui| {
+                ui.label(RichText::new("Binary file").strong());
+                ui.label(RichText::new("Git can't mix two versions of a binary file: keep one of them whole.").color(pal.muted));
+                ui.horizontal(|ui| {
+                    if ui.button(format!("Keep {ours}'s version")).clicked() {
+                        acts.push(Action::ResolveConflict(path.clone(), true));
+                    }
+                    if ui.button(format!("Keep {theirs}'s version")).clicked() {
+                        acts.push(Action::ResolveConflict(path.clone(), false));
+                    }
+                });
+            });
+            return;
+        }
+        FileKind::Text => {}
+    }
+    if conflict::count(&segs) == 0 {
         ui.label("No conflict markers are left in this file.");
         if ui.add(accent_button("Mark as resolved", pal)).clicked() {
             acts.push(Action::Stage(FileChange { path: path.clone(), old_path: None, state: git::FileState::Conflicted }));
@@ -246,24 +306,58 @@ pub fn conflict_view(ui: &mut egui::Ui, tab: &mut RepoTab, pal: &Palette, acts: 
         }
         return;
     }
-    let (ours, theirs) = cv.names.clone();
+    let starts = conflict::start_lines(&segs);
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        for (k, b) in blocks.iter().enumerate() {
-            egui::Frame::new().fill(pal.card).stroke(Stroke::new(1.0, pal.border)).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(format!("Conflict {}", k + 1)).strong());
+        let mut k = 0;
+        for (i, seg) in segs.iter().enumerate() {
+            let b = match seg {
+                Segment::Text(text) => {
+                    if context(ui, text, starts[i], i > 0, i + 1 < segs.len(), cv.whole_file, pal) {
+                        cv.whole_file = true;
+                    }
+                    continue;
+                }
+                Segment::Conflict(b) => b,
+            };
+            let blk = k;
+            k += 1;
+            let picks: Vec<(Side, usize)> = cv.picks.as_ref().filter(|(j, _)| *j == blk).map(|(_, p)| p.clone()).unwrap_or_default();
+            card(ui, pal, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Conflict {}", blk + 1)).strong());
+                    ui.label(RichText::new(format!("line {}", starts[i])).color(pal.muted));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new("Click lines to pick them, in the order you want them").size(11.5).color(pal.muted));
+                    });
+                });
+                let mut clicked = None;
                 ui.columns(2, |cols| {
-                    for (col, name, text, color) in [(0, &ours, &b.ours, pal.accent), (1, &theirs, &b.theirs, pal.added)] {
+                    for (col, side, name, color) in [(0, Side::Ours, &ours, pal.accent), (1, Side::Theirs, &theirs, pal.added)] {
                         let c = &mut cols[col];
                         c.label(RichText::new(name.as_str()).strong().color(color));
-                        code_box(c, text, pal, ("c", k, col));
+                        let other = b.side(if side == Side::Ours { Side::Theirs } else { Side::Ours });
+                        if let Some(line) = pick_box(c, b.side(side), other, side, &picks, color, pal, (blk, col)) {
+                            clicked = Some((side, line));
+                        }
                     }
                 });
+                if let Some(p) = clicked {
+                    let mut list = picks.clone();
+                    match list.iter().position(|x| *x == p) {
+                        Some(at) => {
+                            list.remove(at);
+                        }
+                        None => list.push(p),
+                    }
+                    // Picks belong to one card: clicking in another starts over there.
+                    cv.picks = (!list.is_empty()).then_some((blk, list));
+                    cv.editing = None;
+                }
                 if cv.show_base {
                     match &b.base {
                         Some(base) => {
                             ui.label(RichText::new("The original (before both changes)").color(pal.muted));
-                            code_box(ui, base, pal, ("b", k, 2));
+                            code_box(ui, base, pal, ("b", blk, 2));
                         }
                         None => {
                             ui.horizontal_wrapped(|ui| {
@@ -275,33 +369,53 @@ pub fn conflict_view(ui: &mut egui::Ui, tab: &mut RepoTab, pal: &Palette, acts: 
                         }
                     }
                 }
-                let editing = cv.editing.as_ref().filter(|(i, _)| *i == k).is_some();
-                if editing {
+                if cv.editing.as_ref().is_some_and(|(j, _)| *j == blk) {
                     if let Some((_, text)) = cv.editing.as_mut() {
                         ui.add(egui::TextEdit::multiline(text).code_editor().desired_rows(6).desired_width(f32::INFINITY));
                     }
                     ui.horizontal(|ui| {
                         if ui.add(accent_button("Use this text", pal)).clicked() {
                             let text = cv.editing.as_ref().map(|(_, t)| t.clone()).unwrap_or_default();
-                            acts.push(Action::ResolveBlock { index: k, choice: Choice::Text(text) });
+                            acts.push(Action::ResolveBlock { index: blk, choice: Choice::Text(text) });
                         }
                         if ui.button("Cancel").clicked() {
                             cv.editing = None;
                         }
                     });
+                } else if !picks.is_empty() {
+                    let picked = conflict::picked_text(b, &picks);
+                    ui.horizontal(|ui| {
+                        let n = picks.len();
+                        if ui.add(accent_button(format!("Use the {n} picked line{}", if n == 1 { "" } else { "s" }), pal)).clicked() {
+                            acts.push(Action::ResolveBlock { index: blk, choice: Choice::Text(picked.clone()) });
+                        }
+                        if ui.button("Edit…").on_hover_text("Start from the picked lines").clicked() {
+                            cv.editing = Some((blk, picked.replace("\r\n", "\n")));
+                        }
+                        if ui.button("Clear").clicked() {
+                            cv.picks = None;
+                        }
+                    });
                 } else {
                     ui.horizontal(|ui| {
                         if ui.button(format!("Keep {ours}")).clicked() {
-                            acts.push(Action::ResolveBlock { index: k, choice: Choice::Ours });
+                            acts.push(Action::ResolveBlock { index: blk, choice: Choice::Ours });
                         }
                         if ui.button(format!("Keep {theirs}")).clicked() {
-                            acts.push(Action::ResolveBlock { index: k, choice: Choice::Theirs });
+                            acts.push(Action::ResolveBlock { index: blk, choice: Choice::Theirs });
                         }
-                        if ui.button("Keep both").on_hover_text(format!("{ours}'s lines, then {theirs}'s")).clicked() {
-                            acts.push(Action::ResolveBlock { index: k, choice: Choice::Both });
-                        }
+                        ui.menu_button("Keep both", |ui| {
+                            if ui.button(format!("{ours}, then {theirs}")).clicked() {
+                                acts.push(Action::ResolveBlock { index: blk, choice: Choice::Both });
+                                ui.close();
+                            }
+                            if ui.button(format!("{theirs}, then {ours}")).clicked() {
+                                acts.push(Action::ResolveBlock { index: blk, choice: Choice::BothTheirsFirst });
+                                ui.close();
+                            }
+                        });
                         if ui.button("Edit…").clicked() {
-                            cv.editing = Some((k, format!("{}{}", b.ours, b.theirs).replace("\r\n", "\n")));
+                            cv.editing = Some((blk, format!("{}{}", b.ours, b.theirs).replace("\r\n", "\n")));
                         }
                     });
                 }
@@ -311,6 +425,97 @@ pub fn conflict_view(ui: &mut egui::Ui, tab: &mut RepoTab, pal: &Palette, acts: 
     });
 }
 
+fn card(ui: &mut egui::Ui, pal: &Palette, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new().fill(pal.card).stroke(Stroke::new(1.0, pal.border)).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui);
+    });
+}
+
+/// Plain lines of the file between the cards, numbered as in the file (from `first`). Unless
+/// `whole`, only the lines next to a card show. Returns true when the hidden lines are asked for.
+fn context(ui: &mut egui::Ui, text: &str, first: usize, after_card: bool, before_card: bool, whole: bool, pal: &Palette) -> bool {
+    let lines: Vec<&str> = text.lines().collect();
+    let n = lines.len();
+    let head = if whole || !after_card { 0 } else { CONTEXT_LINES.min(n) };
+    let tail = if whole || !before_card { 0 } else { CONTEXT_LINES.min(n) };
+    if whole || head + tail >= n {
+        numbered(ui, &lines, first, pal);
+        return false;
+    }
+    numbered(ui, &lines[..head], first, pal);
+    let hidden = n - head - tail;
+    let more = ui
+        .add(egui::Button::new(RichText::new(format!("… {hidden} more line{}", if hidden == 1 { "" } else { "s" })).size(11.5).color(pal.muted)).frame(false))
+        .on_hover_text("Show the whole file")
+        .clicked();
+    numbered(ui, &lines[n - tail..], first + n - tail, pal);
+    more
+}
+
+fn numbered(ui: &mut egui::Ui, lines: &[&str], first: usize, pal: &Palette) {
+    if lines.is_empty() {
+        return;
+    }
+    let text: Vec<String> = lines.iter().enumerate().map(|(i, l)| format!("{:>5}  {}", first + i, l.replace('\t', "    "))).collect();
+    ui.add(egui::Label::new(RichText::new(text.join("\n")).monospace().size(12.5).color(pal.muted)).extend());
+}
+
+/// One version of a block as clickable lines. Lines the other version lacks are tinted with
+/// the side's colour; picked lines are filled and numbered in click order. Returns the line
+/// clicked, if any.
+#[allow(clippy::too_many_arguments)]
+fn pick_box(ui: &mut egui::Ui, text: &str, other: &str, side: Side, picks: &[(Side, usize)], color: Color32, pal: &Palette, id: (usize, usize)) -> Option<usize> {
+    let mut clicked = None;
+    egui::Frame::new().fill(pal.canvas).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::symmetric(0, 4)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if text.is_empty() {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(PICK_GUTTER);
+                ui.label(RichText::new("(nothing)").monospace().size(12.5).color(pal.muted));
+            });
+            return;
+        }
+        let differs = conflict::differing_lines(text, other);
+        let font = egui::FontId::monospace(12.5);
+        egui::ScrollArea::both().id_salt(("pick", id.0, id.1)).max_height(280.0).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (i, line) in text.lines().enumerate() {
+                let order = picks.iter().position(|p| *p == (side, i));
+                let galley = ui.painter().layout_no_wrap(line.replace('\t', "    "), font.clone(), pal.text);
+                let width = (PICK_GUTTER + galley.size().x + 8.0).max(ui.available_width());
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 19.0), egui::Sense::click());
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let painter = ui.painter();
+                let bg = if order.is_some() {
+                    color.gamma_multiply(0.35)
+                } else if resp.hovered() {
+                    pal.hover
+                } else if differs.get(i).copied().unwrap_or(false) {
+                    color.gamma_multiply(0.12)
+                } else {
+                    Color32::TRANSPARENT
+                };
+                painter.rect_filled(rect, CornerRadius::ZERO, bg);
+                let dot = egui::pos2(rect.left() + PICK_GUTTER / 2.0, rect.center().y);
+                if let Some(o) = order {
+                    painter.circle_filled(dot, 7.5, color);
+                    painter.text(dot, egui::Align2::CENTER_CENTER, (o + 1).to_string(), egui::FontId::proportional(10.5), pal.accent_text);
+                } else if resp.hovered() {
+                    painter.circle_stroke(dot, 6.5, Stroke::new(1.2, color));
+                }
+                painter.galley(egui::pos2(rect.left() + PICK_GUTTER, rect.center().y - galley.size().y / 2.0), galley, pal.text);
+                if resp.clicked() {
+                    clicked = Some(i);
+                }
+            }
+        });
+    });
+    clicked
+}
+
+/// A read-only version (the original), scrollable when long.
 fn code_box(ui: &mut egui::Ui, text: &str, pal: &Palette, id: (&str, usize, usize)) {
     egui::Frame::new().fill(pal.canvas).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
         ui.set_width(ui.available_width());

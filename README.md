@@ -63,8 +63,13 @@ hooks, config and SSH keys behave exactly as they do in a terminal.
   (`commit --fixup` + `rebase --autosquash`).
 - **Conflicts block by block**: a conflicted file opens as cards, both versions side by side and titled with
   the branch names (even during a rebase, where git swaps "ours" and "theirs"), the original underneath
-  (« Show the original », zdiff3 style), and « Keep main », « Keep feature », « Keep both », « Edit… ».
-  « 2 of 5 conflicts left »; the last choice marks the file resolved. « Open in my merge tool » too.
+  (« Show the original », zdiff3 style), and « Keep main », « Keep feature », « Keep both » (in either
+  order), « Edit… ». Lines can also be picked one by one, in the order wanted (« Use the 3 picked
+  lines »); lines found on one side only are tinted. Each card sits between numbered lines of the file
+  (« Whole file » shows all of it), and « Keep a whole side » settles every conflict at once.
+  « 2 of 5 conflicts left »; the last choice marks the file resolved and opens the next conflicted file.
+  A file deleted on one side offers « Keep the file » or « Delete it »; a binary file, one whole version.
+  Every choice has its Undo. « Open in my merge tool » too.
 - **Worktrees**: « Open in a separate folder… » on a branch (or « Work on it in a separate folder » when
   creating one) makes a folder and a tab; a « Worktrees » section lists them with a dot when they have
   changes; branch labels open elsewhere carry a folder badge and double-click goes to that tab; switching to
@@ -220,7 +225,8 @@ parsing, hunk staging, graph layout) and against a local bare repository standin
 during a rebase, identity at the project level, merge options), and the safety net (undo of commits,
 branch changes, discards with their backups, hard resets, merges into another branch and stashes; backup
 purge; the reflog in words), and phase 3 (history edits without an editor, refusals, adding to an earlier
-commit, the sequence-editor mode, conflict blocks and real zdiff3 conflicts with branch names, worktrees
+commit, the sequence-editor mode, conflict blocks, picked lines and real zdiff3 conflicts with branch
+names, deleted and binary conflicts, worktrees
 added, listed, removed and pruned, LFS tracking, locks and sizes), and phases 4 and 5 (staging lines,
 comparing, content search, paging, advanced stash, copying commits, bisect, `rebase --onto`, clone options
 and cleanup, sparse-checkout, patches, signatures, maintenance, commit options, submodules). One extra test lists the open pull requests of a public GitHub
