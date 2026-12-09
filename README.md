@@ -127,10 +127,14 @@ hooks, config and SSH keys behave exactly as they do in a terminal.
   The "+" tab opens the welcome page: open, clone or create a repository, set up access to private
   repositories, try the sample, or reopen a recent one.
 - **Sidebar**: branches grouped into folders (`feature/…`), with merge and rebase actions.
-- **Appearance settings**: theme presets (Midnight, Dracula, Monokai, Nord, Dusk, Paper and Solarized light),
+- **Appearance**: the interface follows the Vemark design system (title bar with tabs, a ribbon of labelled
+  tool groups, flush panels split by hairlines, Inter as the interface font). Its Light and Dark themes are
+  the base ones, and System (the default) switches between them with the Windows light or dark mode.
+  Extra presets (Midnight, Dracula, Monokai, Nord, Dusk, Paper and Solarized light) keep their colours and
+  fonts on the same layout. Settings also cover the
   interface color, UI and code fonts (including a custom font file), text size, and branch colors
   (theme, gradient, rainbow, random, a single color or the interface color).
-  A halftone background sits behind the panels: dots, circles, squares, diamonds, lines, crosses, plus signs
+  A halftone background sits behind the home screen's tiles: dots, circles, squares, diamonds, lines, crosses, plus signs
   or triangles, shaded by a horizontal, vertical, diagonal or radial gradient or by noise, with adjustable
   strength and cell size. It can be turned off, or picked at random at each launch (the default).
 - **Author pictures** from GitHub (for `users.noreply.github.com` addresses) or Gravatar, with initials as
@@ -179,7 +183,7 @@ In screenshot mode, environment variables open other screens of the sample proje
 
 | Variable | Shows |
 | --- | --- |
-| `VEGIT_THEME=Dracula` | A theme preset (`Midnight`, `Dracula`, `Monokai`, `Nord`, `Dusk`, `Paper`, `SolarizedLight`) |
+| `VEGIT_THEME=Dracula` | A theme preset (`System`, `Light`, `Dark`, `Midnight`, `Dracula`, `Monokai`, `Nord`, `Dusk`, `Paper`, `SolarizedLight`) |
 | `VEGIT_PATTERN=Ring`, `VEGIT_GRADIENT=Radial` | A background pattern and its gradient (names as in `src/backdrop.rs`) |
 | `VEGIT_PREVIEW_HOME=1` | The welcome page |
 | `VEGIT_TREE=1` | File lists as a folder tree |
@@ -232,7 +236,7 @@ cargo test -- --ignored
 | `src/preview.rs` | Before / after image rendering |
 | `src/forge.rs` | Pull requests on GitHub, GitLab, Bitbucket and Azure DevOps |
 | `src/access.rs` | Credentials and SSH keys for private repositories |
-| `src/theme.rs` | Color palettes and fonts |
+| `src/theme.rs` | Color palettes (Vemark light and dark, extra presets mapped onto them) and fonts |
 | `src/backdrop.rs` | Halftone background patterns and gradients |
 | `src/ui*.rs` | Window, sidebar, graph and detail panels |
 | `src/demo.rs` | Built-in sample repository |

@@ -175,10 +175,7 @@ pub fn card(pal: &Palette) -> egui::Frame {
         .inner_margin(egui::Margin::same(10))
 }
 
-/// Gap between bento tiles, in points.
-pub const GAP: i8 = 4;
-
-/// One bento tile: a big rounded block standing on the canvas.
+/// One tile of the home screen: a rounded block standing on the canvas.
 pub fn tile(pal: &Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(pal.panel)
@@ -187,9 +184,12 @@ pub fn tile(pal: &Palette) -> egui::Frame {
         .inner_margin(egui::Margin::same(8))
 }
 
-/// Draws a tile that fills all the space it is given.
-pub fn fill_tile<R>(ui: &mut egui::Ui, pal: &Palette, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    tile(pal)
+/// One flush region of the repository window (side panel, content), filled edge to edge;
+/// the 1 px separator lines between panels draw the borders (Vemark: hairlines, no gaps).
+pub fn fill_pane<R>(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(fill)
+        .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             add(ui)
@@ -201,13 +201,16 @@ pub fn fill_tile<R>(ui: &mut egui::Ui, pal: &Palette, add: impl FnOnce(&mut egui
 pub fn accent_button(text: impl Into<String>, pal: &Palette) -> egui::Button<'static> {
     egui::Button::new(egui::RichText::new(text.into()).color(pal.accent_text).strong())
         .fill(pal.accent)
+        .stroke(egui::Stroke::NONE)
         .corner_radius(CornerRadius::same(8))
+        .min_size(vec2(0.0, 32.0))
 }
 
 /// Two or more choices shown as one pill with the active part filled.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, pal: &Palette, value: &mut T, options: &[(T, &str)]) -> bool {
     let mut changed = false;
-    egui::Frame::new().fill(pal.canvas).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::same(2)).show(ui, |ui| {
+    // Vemark segmented control: a chrome-coloured track, the chosen part a surface pill.
+    egui::Frame::new().fill(pal.canvas).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(2)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         // Inside a right-aligned row items are laid out from the right: reverse them so
         // the choices still read left to right.
@@ -218,8 +221,9 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, pal: &Palette, value: &
                 let on = *value == *v;
                 let text = egui::RichText::new(*label).size(12.0).color(if on { pal.text } else { pal.muted });
                 let b = egui::Button::new(text)
-                    .fill(if on { pal.card } else { Color32::TRANSPARENT })
-                    .corner_radius(CornerRadius::same(8))
+                    .fill(if on { pal.panel } else { Color32::TRANSPARENT })
+                    .stroke(if on { egui::Stroke::new(1.0, pal.border) } else { egui::Stroke::NONE })
+                    .corner_radius(CornerRadius::same(6))
                     .min_size(vec2(0.0, 22.0));
                 if ui.add(b).clicked() && !on {
                     *value = *v;
@@ -238,6 +242,7 @@ pub fn menu_pad(ui: &mut egui::Ui) {
     ui.spacing_mut().item_spacing.y = 2.0;
 }
 
+/// Vemark section label: small capitals, slightly spaced out, in the quiet text colour.
 pub fn section_title(ui: &mut egui::Ui, text: &str, pal: &Palette) {
-    ui.label(egui::RichText::new(text).size(11.5).color(pal.muted).strong());
+    ui.label(egui::RichText::new(text.to_uppercase()).size(10.5).color(pal.muted).strong().extra_letter_spacing(0.6));
 }
