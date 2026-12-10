@@ -18,6 +18,8 @@ use crate::{ui_detail, ui_graph, ui_side};
 
 /// Frames drawn before the `--screenshot` picture is taken.
 const SCREENSHOT_FRAME: u32 = 120;
+/// macOS draws its own window frame and traffic lights; elsewhere the app draws them.
+const NATIVE_FRAME: bool = cfg!(target_os = "macos");
 /// Height of the ribbon's button row; the group labels sit under it (Vemark: 52 + 20).
 const RIBBON_ROW_H: f32 = 52.0;
 
@@ -50,7 +52,7 @@ impl eframe::App for VegitApp {
         let home = self.show_home || self.tabs.is_empty();
         ctx.layer_painter(egui::LayerId::background()).rect_filled(window, CornerRadius::ZERO, pal.canvas);
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        if !maximized {
+        if !maximized && !NATIVE_FRAME {
             resize_edges(&ctx, window);
         }
 
@@ -80,7 +82,7 @@ impl eframe::App for VegitApp {
             crate::ui_quick::drop_menu(&ctx, &menu, local, &pal, &mut acts);
             self.actions.extend(acts);
         }
-        if !maximized {
+        if !maximized && !NATIVE_FRAME {
             // Without the system frame, a thin theme-coloured outline marks the window edge.
             ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("window_outline")))
                 .rect_stroke(window, CornerRadius::ZERO, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
@@ -139,12 +141,19 @@ impl VegitApp {
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            let (r, _) = ui.allocate_exact_size(vec2(28.0, TAB_H), Sense::hover());
-            icons::paint_logo(ui.painter(), Rect::from_center_size(r.center(), vec2(22.0, 22.0)));
-            ui.add_space(6.0);
-            let (lr, _) = ui.allocate_exact_size(vec2(44.0, TAB_H), Sense::hover());
-            ui.painter().text(lr.left_center(), egui::Align2::LEFT_CENTER, "Vegit", egui::FontId::proportional(13.5), pal.text);
-            ui.add_space(14.0);
+            if NATIVE_FRAME {
+                // Room for the traffic lights, like other macOS apps with tabs in the title bar.
+                // In full screen they are hidden, so the tabs start at the edge.
+                let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+                ui.add_space(if fullscreen { 4.0 } else { 70.0 });
+            } else {
+                let (r, _) = ui.allocate_exact_size(vec2(28.0, TAB_H), Sense::hover());
+                icons::paint_logo(ui.painter(), Rect::from_center_size(r.center(), vec2(22.0, 22.0)));
+                ui.add_space(6.0);
+                let (lr, _) = ui.allocate_exact_size(vec2(44.0, TAB_H), Sense::hover());
+                ui.painter().text(lr.left_center(), egui::Align2::LEFT_CENTER, "Vegit", egui::FontId::proportional(13.5), pal.text);
+                ui.add_space(14.0);
+            }
 
             // Tabs: the active one is filled with the ribbon colour and opens into the ribbon
             // right under it (Vemark title bar); the others are quiet labels on the chrome.
@@ -227,14 +236,16 @@ impl VegitApp {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                // Title bar buttons are frameless on the chrome, like Vemark's.
-                let w = &mut ui.visuals_mut().widgets;
-                w.inactive.weak_bg_fill = Color32::TRANSPARENT;
-                w.inactive.bg_stroke = Stroke::NONE;
-                w.hovered.bg_stroke = Stroke::NONE;
-                // The window buttons stay live under the loading overlay; the rest waits.
-                window_buttons(ui, pal);
-                ui.add_space(6.0);
+                if !NATIVE_FRAME {
+                    // Title bar buttons are frameless on the chrome, like Vemark's.
+                    let w = &mut ui.visuals_mut().widgets;
+                    w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                    w.inactive.bg_stroke = Stroke::NONE;
+                    w.hovered.bg_stroke = Stroke::NONE;
+                    // The window buttons stay live under the loading overlay; the rest waits.
+                    window_buttons(ui, pal);
+                    ui.add_space(6.0);
+                }
                 ui.add_enabled_ui(!locked, |ui| {
                     let access_btn = egui::Button::image_and_text(icons::image(ui.ctx(), Icon::Key, 16.0, pal.text), "Access").corner_radius(CornerRadius::same(8));
                     if ui.add(access_btn).on_hover_text("Sign in to reach private repositories").clicked() {

@@ -770,6 +770,9 @@ fn commit(ui: &mut egui::Ui, tab: &mut RepoTab, sha: &str, pal: &Palette, tree: 
                         ui.label(RichText::new(abs_time(c.time)).size(11.5).color(pal.muted));
                     });
                 });
+                if let Some(written) = c.written_earlier() {
+                    ui.label(RichText::new(format!("Written {}, then rebased, amended or cherry-picked", abs_time(written))).size(11.5).color(pal.muted));
+                }
                 if !detail.committer.is_empty() && !detail.committer.starts_with(&c.author) {
                     ui.label(RichText::new(format!("Committed by {}", detail.committer)).size(11.5).color(pal.muted));
                 }

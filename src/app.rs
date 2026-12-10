@@ -778,7 +778,7 @@ enum JobDone {
     RemoteTags { tab_path: PathBuf, remote: String, result: Result<HashSet<String>, String> },
     BranchCheck { tab_path: PathBuf, name: String, result: Result<(String, Vec<(String, String)>), String> },
     History { tab_path: PathBuf, from: String, result: Result<(Vec<crate::rewrite::HistoryCommit>, usize, Option<String>), String> },
-    Conflict { tab_path: PathBuf, path: String, result: Result<(Vec<crate::conflict::Segment>, (String, String)), String> },
+    Conflict { tab_path: PathBuf, path: String, result: Result<big::ConflictFile, String> },
     Locks { tab_path: PathBuf, result: Result<Vec<crate::lfs::Lock>, String> },
     WorktreeAdded { repo: PathBuf, path: PathBuf, result: Result<(), String>, open_tab: bool },
     /// Files changed by the commits a push just sent (for the Unlock offer).
@@ -1032,10 +1032,12 @@ impl VegitApp {
                         t.history_edit = Some(HistoryEdit { from: history[0].sha.clone(), history, plan, pushed: 2, upstream: Some("origin/main".into()) });
                     }
                     "conflict" => {
-                        let text = "fn load() -> Settings {\n<<<<<<< HEAD\n    let path = config_dir().join(\"settings.toml\");\n    read_or_default(&path)\n||||||| base\n    read_or_default(\"settings.toml\")\n=======\n    let path = Path::new(\"settings.toml\");\n    read_or_create(path)\n>>>>>>> feature/search\n}\n\n<<<<<<< HEAD\nconst VERSION: u32 = 3;\n=======\nconst VERSION: u32 = 4;\n>>>>>>> feature/search\n";
+                        t.snap.status.unstaged.insert(0, FileChange { path: "src/settings/store.rs".into(), old_path: None, state: FileState::Conflicted });
+                        let text = "use std::path::Path;\n\nuse crate::settings::Settings;\n\n/// Reads the settings, or the defaults when there are none yet.\nfn load() -> Settings {\n<<<<<<< HEAD\n    let path = config_dir().join(\"settings.toml\");\n    read_or_default(&path)\n||||||| base\n    read_or_default(\"settings.toml\")\n=======\n    let path = Path::new(\"settings.toml\");\n    read_or_create(path)\n>>>>>>> feature/search\n}\n\n<<<<<<< HEAD\nconst VERSION: u32 = 3;\n=======\nconst VERSION: u32 = 4;\n>>>>>>> feature/search\n";
                         let segs = crate::conflict::parse(text);
                         t.snap.pending = Some(git::PendingOp::Merge);
-                        t.conflict = Some(ConflictView { path: "src/settings/store.rs".into(), segs: Some(segs), total: 3, names: ("main".into(), "feature/search".into()), editing: None, show_base: true });
+                        let picks = Some((0, vec![(crate::conflict::Side::Theirs, 0), (crate::conflict::Side::Ours, 1)]));
+                        t.conflict = Some(ConflictView { segs: Some(segs), total: 3, names: ("main".into(), "feature/search".into()), picks, show_base: true, ..ConflictView::loading("src/settings/store.rs".into()) });
                     }
                     "worktree" => {
                         app.actions.push(Action::Dialog(Dialog::Worktree(WorktreeForm { branch: "feature/search".into(), remote: false, new_from: None, path: "C:/Projects/sample-project-feature-search".into(), open_tab: true, unity: true })));
@@ -1519,11 +1521,12 @@ impl VegitApp {
                     self.inflight.pop_front();
                     let Some(t) = self.tab_by_path(&tab_path) else { continue };
                     match (t.conflict.as_mut().filter(|c| c.path == path), result) {
-                        (Some(cv), Ok((segs, names))) => {
-                            let n = crate::conflict::count(&segs);
+                        (Some(cv), Ok(file)) => {
+                            let n = crate::conflict::count(&file.segs);
                             cv.total = cv.total.max(n);
-                            cv.names = names;
-                            cv.segs = Some(segs);
+                            cv.names = file.names;
+                            cv.kind = file.kind;
+                            cv.segs = Some(file.segs);
                         }
                         (Some(_), Err(e)) => {
                             t.conflict = None;
@@ -1990,14 +1993,6 @@ impl VegitApp {
                 if let Some(r) = target {
                     dv.jump = Some(r.saturating_sub(2));
                 }
-            }
-            Action::ResolveConflict(path, ours) => {
-                let side = if ours { "--ours" } else { "--theirs" };
-                let Some(repo) = self.active_path() else { return };
-                self.send(Task::Run { repo: repo.clone(), label: "git checkout".into(), ok_text: None, args: vec!["checkout".into(), side.into(), "--".into(), path.clone()], input: None, kind: OpKind::Plain });
-                let text = format!("{path}: kept {} version", if ours { "your" } else { "their" });
-                self.send(Task::Run { repo: repo.clone(), label: "git add".into(), ok_text: Some(text), args: vec!["add".into(), "--".into(), path], input: None, kind: OpKind::Plain });
-                self.send(Task::Reload { repo });
             }
             Action::LoadPullRequests { interactive } => {
                 let Some(p) = self.active_path() else { return };

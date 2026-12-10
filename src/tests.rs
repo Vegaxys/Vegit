@@ -26,6 +26,31 @@ fn write(dir: &Path, file: &str, text: &str) {
     std::fs::write(dir.join(file), text).unwrap();
 }
 
+/// A rebased commit keeps its old author date but gets a new commit date. The graph is
+/// sorted by commit date, so the row's date must be that one, or the column looks unsorted.
+#[test]
+fn rewritten_commit_shows_its_commit_date_and_keeps_its_author_date() {
+    let dir = temp_repo("dates");
+    write(&dir, "a.txt", "one\n");
+    g(&dir, &["add", "."]);
+    // --date sets the author date only; a body checks the author date still parses after it.
+    g(&dir, &["commit", "-q", "--date=@1600000000", "-m", "old work", "-m", "line one\nline two"]);
+    write(&dir, "a.txt", "one\ntwo\n");
+    g(&dir, &["commit", "-q", "-am", "fresh work"]);
+
+    let snap = git::load_snapshot(&dir).unwrap();
+    let old = snap.commits.iter().find(|c| c.summary == "old work").unwrap();
+    let fresh = snap.commits.iter().find(|c| c.summary == "fresh work").unwrap();
+    assert!(old.time > 1_700_000_000, "the row shows the commit date, not the author date");
+    assert_eq!(old.written_earlier(), Some(1_600_000_000));
+    assert_eq!(fresh.written_earlier(), None);
+
+    let history = git::file_log(&dir, "a.txt").unwrap();
+    let old = history.iter().find(|e| e.commit.summary == "old work").unwrap();
+    assert_eq!(old.commit.author_time, 1_600_000_000);
+    assert!(old.commit.time > 1_700_000_000);
+}
+
 #[test]
 fn snapshot_reads_history_branches_and_status() {
     let dir = temp_repo("snap");
@@ -760,6 +785,63 @@ fn conflict_blocks_are_parsed_and_resolved_one_by_one() {
     assert!(matches!(conflict::parse("<<<<<<< HEAD\nunfinished\n").as_slice(), [Segment::Text(_)]));
 }
 
+/// Lines picked one by one come out in click order with their own line endings; "both" works
+/// in either order; the lines that differ and where each card sits are known.
+#[test]
+fn picked_lines_both_orders_and_card_positions() {
+    use crate::conflict::Side;
+    let text = "a\r\n<<<<<<< HEAD\r\none\r\ntwo\r\n=======\r\ntwo\r\nthree\r\n>>>>>>> feature\r\nz\r\n";
+    let segs = conflict::parse(text);
+    let b = conflict::blocks(&segs)[0].clone();
+    assert_eq!(conflict::picked_text(&b, &[(Side::Theirs, 1), (Side::Ours, 0)]), "three\r\none\r\n");
+    assert_eq!(conflict::resolve(&segs, 0, &Choice::Text(conflict::picked_text(&b, &[(Side::Theirs, 1)]))), "a\r\nthree\r\nz\r\n");
+    assert_eq!(conflict::resolve(&segs, 0, &Choice::BothTheirsFirst), "a\r\ntwo\r\nthree\r\none\r\ntwo\r\nz\r\n");
+    assert_eq!(conflict::differing_lines(&b.ours, &b.theirs), vec![true, false]);
+    assert_eq!(conflict::start_lines(&segs), vec![1, 2, 9]);
+    // The last line of a file without a newline still ends up on its own line.
+    let segs = conflict::parse("<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> f\n");
+    let b = conflict::blocks(&segs)[0].clone();
+    let b = conflict::Block { theirs: "y".into(), ..b };
+    assert_eq!(conflict::picked_text(&b, &[(Side::Theirs, 0), (Side::Ours, 0)]), "y\nx\n");
+}
+
+/// A file deleted on one side or a binary file has no markers: the view must know which
+/// choice it allows, and keeping the deleting side must delete the file.
+#[test]
+fn deleted_and_binary_conflicts_are_told_apart() {
+    use crate::conflict::{FileKind, Side};
+    let dir = temp_repo("conflict-kinds");
+    write(&dir, "gone.txt", "line\n");
+    std::fs::write(dir.join("pic.bin"), b"\0one").unwrap();
+    write(&dir, "text.txt", "line\n");
+    g(&dir, &["add", "."]);
+    g(&dir, &["commit", "-q", "-m", "base"]);
+    g(&dir, &["switch", "-q", "-c", "feature"]);
+    g(&dir, &["rm", "-q", "gone.txt"]);
+    std::fs::write(dir.join("pic.bin"), b"\0feature").unwrap();
+    write(&dir, "text.txt", "feature\n");
+    g(&dir, &["commit", "-q", "-am", "feature"]);
+    g(&dir, &["switch", "-q", "main"]);
+    write(&dir, "gone.txt", "changed\n");
+    std::fs::write(dir.join("pic.bin"), b"\0main").unwrap();
+    write(&dir, "text.txt", "main\n");
+    g(&dir, &["commit", "-q", "-am", "main"]);
+    assert!(git::run(&dir, &["merge", "feature"]).is_err());
+
+    let kind = |p: &str| conflict::file_kind(&conflict::stages(&dir, p), &std::fs::read(dir.join(p)).unwrap_or_default());
+    assert_eq!(kind("gone.txt"), FileKind::Deleted(Side::Theirs));
+    assert_eq!(kind("pic.bin"), FileKind::Binary);
+    assert_eq!(kind("text.txt"), FileKind::Text);
+    assert!(!conflict::stages(&dir, "gone.txt").has(Side::Theirs));
+
+    // What "Delete it, as feature did" runs: the path is resolved and gone.
+    g(&dir, &["rm", "-q", "--", "gone.txt"]);
+    assert!(!dir.join("gone.txt").exists());
+    assert_eq!(conflict::stages(&dir, "gone.txt"), conflict::Stages::default());
+    assert_eq!(kind("gone.txt"), FileKind::Text, "no longer conflicted");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A real merge conflict made through Vegit's git carries the original (zdiff3), and the
 /// sides are named after the branches.
 #[test]
@@ -1227,6 +1309,7 @@ fn stashes_join_their_branch_instead_of_bending_it() {
         author: String::new(),
         email: String::new(),
         time: 0,
+        author_time: 0,
         summary: String::new(),
         body: String::new(),
         stash: stash.then(|| "stash@{0}".to_string()),

@@ -53,6 +53,7 @@ pub fn snapshot() -> Snapshot {
             author: authors[*a].0.to_string(),
             email: authors[*a].1.to_string(),
             time: NOW - mins * 60,
+            author_time: NOW - mins * 60,
             summary: (*msg).to_string(),
             body: match id {
                 30 => "The panel now explains what to type instead of showing an empty box.",

@@ -432,7 +432,8 @@ pub fn show(
                 .get(&c.sha)
                 .map(|(s, who)| format!("\n{}{}", crate::extras::signature_text(*s), if who.is_empty() { String::new() } else { format!(" · {who}") }))
                 .unwrap_or_default();
-            let resp = resp.on_hover_text_at_pointer(format!("{}\n{} · {}{signed}\nCtrl+click or Shift+click to pick several", c.summary, c.author, abs_time(c.time)));
+            let written = c.written_earlier().map(|t| format!("\nWritten {}", abs_time(t))).unwrap_or_default();
+            let resp = resp.on_hover_text_at_pointer(format!("{}\n{} · {}{written}{signed}\nCtrl+click or Shift+click to pick several", c.summary, c.author, abs_time(c.time)));
             if resp.clicked() {
                 // Ctrl+click adds or removes a commit, Shift+click picks a range; a plain click
                 // goes back to one selected commit.

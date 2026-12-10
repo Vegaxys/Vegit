@@ -6,6 +6,7 @@
 //! The titles use branch names, not "ours" / "theirs": during a rebase git swaps them, and
 //! naming the branches avoids the confusion every client reproduces (doc, "Piège à gérer").
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use crate::git::{self, PendingOp};
@@ -27,6 +28,13 @@ pub enum Segment {
     Conflict(Block),
 }
 
+/// One of the two versions of a conflict, as git names them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Ours,
+    Theirs,
+}
+
 /// How a block is resolved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
@@ -34,6 +42,8 @@ pub enum Choice {
     Theirs,
     /// Ours, then theirs.
     Both,
+    /// Theirs, then ours.
+    BothTheirsFirst,
     /// Text written by the person ("Edit…").
     Text(String),
 }
@@ -129,13 +139,8 @@ pub fn resolve(segs: &[Segment], index: usize, choice: &Choice) -> String {
                 match choice {
                     Choice::Ours => out.push_str(&b.ours),
                     Choice::Theirs => out.push_str(&b.theirs),
-                    Choice::Both => {
-                        out.push_str(&b.ours);
-                        if !b.ours.is_empty() && !b.ours.ends_with('\n') {
-                            out.push('\n');
-                        }
-                        out.push_str(&b.theirs);
-                    }
+                    Choice::Both => join(&mut out, &b.ours, &b.theirs),
+                    Choice::BothTheirsFirst => join(&mut out, &b.theirs, &b.ours),
                     Choice::Text(t) => {
                         out.push_str(t);
                         if !t.is_empty() && !t.ends_with('\n') {
@@ -153,8 +158,126 @@ pub fn resolve(segs: &[Segment], index: usize, choice: &Choice) -> String {
     out
 }
 
+/// `first` then `second`, on separate lines even when `first` ends the file without a newline.
+fn join(out: &mut String, first: &str, second: &str) {
+    out.push_str(first);
+    if !first.is_empty() && !first.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(second);
+}
+
+fn newline(b: &Block) -> &'static str {
+    if b.ours.ends_with("\r\n") || b.theirs.ends_with("\r\n") { "\r\n" } else { "\n" }
+}
+
+impl Block {
+    pub fn side(&self, side: Side) -> &str {
+        match side {
+            Side::Ours => &self.ours,
+            Side::Theirs => &self.theirs,
+        }
+    }
+}
+
+/// The lines picked one by one in a block, in the order they were clicked (like GitKraken's
+/// line checkboxes). Each keeps its own line ending, so the result reads as the file did.
+pub fn picked_text(b: &Block, picks: &[(Side, usize)]) -> String {
+    let mut out = String::new();
+    for &(side, i) in picks {
+        if let Some(line) = b.side(side).split_inclusive('\n').nth(i) {
+            out.push_str(line);
+            if !line.ends_with('\n') {
+                out.push_str(newline(b)); // the file's last line: another may follow it now
+            }
+        }
+    }
+    out
+}
+
+/// For each line of `text`, whether `other` lacks it: the lines that make two versions differ.
+/// Trailing spaces are ignored, so a stray space doesn't light up a whole block.
+pub fn differing_lines(text: &str, other: &str) -> Vec<bool> {
+    let others: HashSet<&str> = other.lines().map(str::trim_end).collect();
+    text.lines().map(|l| !others.contains(l.trim_end())).collect()
+}
+
+/// The line (from 1) where each segment starts in the file on disk, markers included.
+pub fn start_lines(segs: &[Segment]) -> Vec<usize> {
+    let mut line = 1;
+    segs.iter()
+        .map(|s| {
+            let start = line;
+            line += match s {
+                Segment::Text(t) => t.split_inclusive('\n').count(),
+                Segment::Conflict(b) => render_block(b).split_inclusive('\n').count(),
+            };
+            start
+        })
+        .collect()
+}
+
+/// The versions git holds for a conflicted path: index stages 1 (base), 2 (ours), 3 (theirs).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stages {
+    pub base: bool,
+    pub ours: bool,
+    pub theirs: bool,
+}
+
+impl Stages {
+    pub fn has(&self, side: Side) -> bool {
+        match side {
+            Side::Ours => self.ours,
+            Side::Theirs => self.theirs,
+        }
+    }
+}
+
+pub fn stages(dir: &Path, path: &str) -> Stages {
+    let out = git::run(dir, &["ls-files", "-u", "-z", "--", path]).unwrap_or_default();
+    let mut st = Stages::default();
+    // Each entry reads "<mode> <sha> <stage>\t<path>".
+    for entry in out.split('\0') {
+        match entry.split('\t').next().and_then(|m| m.split(' ').nth(2)) {
+            Some("1") => st.base = true,
+            Some("2") => st.ours = true,
+            Some("3") => st.theirs = true,
+            _ => {}
+        }
+    }
+    st
+}
+
+/// What kind of conflict a file has: it decides what the view can offer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    /// Conflict markers in the text, resolved block by block.
+    Text,
+    /// Git can't write markers in it: one whole version must win.
+    Binary,
+    /// This side deleted the file while the other changed it.
+    Deleted(Side),
+}
+
+/// `bytes` is the file in the working folder (empty when it is gone).
+pub fn file_kind(stages: &Stages, bytes: &[u8]) -> FileKind {
+    if *stages == Stages::default() {
+        return FileKind::Text; // no longer conflicted (resolved elsewhere): nothing to choose
+    }
+    if !stages.ours {
+        FileKind::Deleted(Side::Ours)
+    } else if !stages.theirs {
+        FileKind::Deleted(Side::Theirs)
+    } else if bytes.iter().take(8000).any(|&b| b == 0) {
+        FileKind::Binary // git's own test for a binary file
+    } else {
+        FileKind::Text
+    }
+}
+
 fn render_block(b: &Block) -> String {
-    let nl = if b.ours.ends_with("\r\n") || b.theirs.ends_with("\r\n") { "\r\n" } else { "\n" };
+    let nl = newline(b);
     let label = |m: &str, l: &str| if l.is_empty() { format!("{m}{nl}") } else { format!("{m} {l}{nl}") };
     let mut s = label("<<<<<<<", &b.ours_label);
     s.push_str(&b.ours);

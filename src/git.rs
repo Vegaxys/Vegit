@@ -17,12 +17,24 @@ pub struct Commit {
     pub parents: Vec<String>,
     pub author: String,
     pub email: String,
+    /// Commit date: the graph is sorted by it (`--date-order`), so the date column shows it too.
     pub time: i64,
+    /// Author date: when the change was first written. It stays put through a rebase, a
+    /// cherry-pick or an amend, so it can be much older than `time`.
+    pub author_time: i64,
     pub summary: String,
     /// First line of the description, shown after the summary in a quieter colour.
     pub body: String,
     /// `stash@{n}` when this row is a stash rather than a real commit of a branch.
     pub stash: Option<String>,
+}
+
+impl Commit {
+    /// The author date, when it differs from the commit date by a minute or more: the
+    /// commit was rebased, cherry-picked or amended after it was first written.
+    pub fn written_earlier(&self) -> Option<i64> {
+        (self.author_time / 60 != self.time / 60 && self.author_time != 0).then_some(self.author_time)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -623,7 +635,7 @@ fn load_commits(dir: &Path) -> GitResult<Vec<Commit>> {
             "HEAD",
             "--date-order",
             &limit,
-            "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b%x1e",
+            "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%ct%x1f%s%x1f%b%x1f%at%x1e",
         ],
     )?;
     let mut commits = Vec::new();
@@ -642,6 +654,7 @@ fn load_commits(dir: &Path) -> GitResult<Vec<Commit>> {
             author: f[2].to_string(),
             email: f[3].to_string(),
             time: f[4].trim().parse().unwrap_or(0),
+            author_time: f.get(7).and_then(|t| t.trim().parse().ok()).unwrap_or(0),
             summary: f[5].trim_end().to_string(),
             body: f.get(6).map(|b| first_line(b)).unwrap_or_default(),
             stash: None,
@@ -665,13 +678,13 @@ pub struct HistoryEntry {
 /// Commits that changed `path`, newest first, following renames.
 pub fn file_log(dir: &Path, path: &str) -> GitResult<Vec<HistoryEntry>> {
     let limit = format!("-n{MAX_COMMITS}");
-    let out = run(dir, &["log", &limit, "--follow", "--name-only", "--format=%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s", "--", path])?;
+    let out = run(dir, &["log", &limit, "--follow", "--name-only", "--format=%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%ct%x1f%at%x1f%s", "--", path])?;
     let mut entries = Vec::new();
     for rec in out.split('\x1e').filter(|r| !r.trim().is_empty()) {
         let mut lines = rec.lines();
         let head = lines.next().unwrap_or_default();
         let f: Vec<&str> = head.split('\x1f').collect();
-        if f.len() < 6 {
+        if f.len() < 7 {
             continue;
         }
         let file = lines.map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or(path).to_string();
@@ -682,7 +695,8 @@ pub fn file_log(dir: &Path, path: &str) -> GitResult<Vec<HistoryEntry>> {
                 author: f[2].to_string(),
                 email: f[3].to_string(),
                 time: f[4].trim().parse().unwrap_or(0),
-                summary: f[5].trim_end().to_string(),
+                author_time: f[5].trim().parse().unwrap_or(0),
+                summary: f[6].trim_end().to_string(),
                 body: String::new(),
                 stash: None,
             },
@@ -804,7 +818,7 @@ fn parse_track(s: &str) -> (u32, u32) {
 }
 
 fn load_stashes(dir: &Path) -> Vec<Stash> {
-    run(dir, &["stash", "list", "--format=%gd%x1f%H%x1f%s%x1f%P%x1f%at%x1f%an%x1f%ae"])
+    run(dir, &["stash", "list", "--format=%gd%x1f%H%x1f%s%x1f%P%x1f%ct%x1f%an%x1f%ae"])
         .unwrap_or_default()
         .lines()
         .filter_map(|l| {
@@ -838,6 +852,7 @@ pub fn insert_stashes(commits: &mut Vec<Commit>, stashes: &[Stash]) {
                 author: st.author.clone(),
                 email: st.email.clone(),
                 time: st.time,
+                author_time: st.time,
                 summary: st.message.clone(),
                 body: String::new(),
                 stash: Some(st.reference.clone()),
