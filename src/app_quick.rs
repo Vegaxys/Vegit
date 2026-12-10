@@ -110,18 +110,20 @@ impl VegitApp {
     /// Runs several git commands one after the other on a network thread; stops at the first
     /// failure. `label` is what the busy indicator shows.
     pub(super) fn spawn_steps(&mut self, ctx: &egui::Context, dir: PathBuf, label: String, steps: Vec<Vec<String>>, ok_text: Option<String>, kind: OpKind) {
-        self.busy.push(label.clone());
+        let progress = self.start_busy(label.clone(), true);
         let tx = self.jobs_tx.clone();
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
             let mut result = Ok(String::new());
-            for args in &steps {
-                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-                result = git::run(&dir, &refs).map_err(|e| e.0);
-                if result.is_err() {
-                    break;
+            git::with_progress(&progress, || {
+                for args in &steps {
+                    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                    result = git::run(&dir, &refs).map_err(|e| e.0);
+                    if result.is_err() {
+                        break;
+                    }
                 }
-            }
+            });
             let _ = tx.send(JobDone::Op { tab_path: dir, label, ok_text, result, kind, from_worker: false, journal: None });
             ctx2.request_repaint();
         });

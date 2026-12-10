@@ -201,7 +201,7 @@ impl VegitApp {
             Action::CreateWorktree { path, branch, remote, new_from, open_tab } => {
                 let Some(repo) = self.active_path() else { return self.sample_refusal(ctx) };
                 let args = worktree::add_args(Path::new(&path), &branch, remote, new_from.as_deref());
-                self.busy.push("Worktree".into());
+                self.start_busy("Worktree", true);
                 let tx = self.jobs_tx.clone();
                 let ctx2 = ctx.clone();
                 // Checking out a big project can take a while: off the worker.
@@ -315,7 +315,7 @@ impl VegitApp {
     }
 
     pub(super) fn on_worktree_added(&mut self, ctx: &egui::Context, repo: PathBuf, path: PathBuf, result: Result<(), String>, open_tab: bool) {
-        self.busy.retain(|b| b != "Worktree");
+        self.end_busy("Worktree");
         match result {
             Ok(()) => {
                 self.toast(ctx, format!("The branch is open in {}", path.display()), ToastKind::Success);

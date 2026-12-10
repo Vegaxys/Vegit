@@ -254,8 +254,78 @@ fn zdiff3_supported() -> bool {
     })
 }
 
+/// How far a long network command has gone, as git reports it on stderr.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Progress {
+    /// What git is doing, in its own words ("Receiving objects").
+    pub phase: String,
+    /// How far that phase is, 0..1. Each phase starts again from 0.
+    pub fraction: f32,
+}
+
+/// Shared between the thread running git and the window that draws the loading bar.
+pub type ProgressSink = std::sync::Arc<std::sync::Mutex<Option<Progress>>>;
+
+/// Commands that report progress with `--progress` (it is only printed to a terminal otherwise).
+const PROGRESS_COMMANDS: [&str; 4] = ["clone", "fetch", "pull", "push"];
+
+thread_local! {
+    static SINK: std::cell::RefCell<Option<ProgressSink>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with every clone, fetch, pull or push it starts on this thread reporting to
+/// `sink`. A thread-local keeps the sink out of the layers in between (multi-step runs,
+/// undo recording), which only pass the command along.
+pub fn with_progress<R>(sink: &ProgressSink, f: impl FnOnce() -> R) -> R {
+    SINK.with(|s| *s.borrow_mut() = Some(sink.clone()));
+    let result = f();
+    SINK.with(|s| *s.borrow_mut() = None);
+    result
+}
+
+/// Reads one progress line such as `Receiving objects:  45% (1234/2741), 1.20 MiB | 2.00 MiB/s`
+/// (also with the `remote:` prefix of the server's phases). Anything else gives `None`.
+pub fn parse_progress(line: &str) -> Option<Progress> {
+    let line = line.trim().trim_start_matches("remote:").trim();
+    let (phase, rest) = line.split_once(':')?;
+    let percent = rest.trim_start().split_once('%')?.0.trim().parse::<f32>().ok()?;
+    let phase = phase.trim();
+    if phase.is_empty() || !phase.chars().all(|c| c.is_alphabetic() || c == ' ') {
+        return None;
+    }
+    Some(Progress { phase: phase.to_string(), fraction: (percent / 100.0).clamp(0.0, 1.0) })
+}
+
+/// The branch checked out in `repo` (`None` when detached or unreadable) and when HEAD
+/// last moved, read straight from the files: cheap enough for a list of recent repositories.
+pub fn head_glance(repo: &Path) -> (Option<String>, Option<i64>) {
+    let dot = repo.join(".git");
+    // A linked worktree or submodule has a `.git` file pointing at its real folder.
+    let dir = if dot.is_file() {
+        std::fs::read_to_string(&dot)
+            .ok()
+            .and_then(|t| t.trim().strip_prefix("gitdir:").map(|d| repo.join(d.trim())))
+            .unwrap_or(dot)
+    } else {
+        dot
+    };
+    let branch = std::fs::read_to_string(dir.join("HEAD")).ok().and_then(|h| h.trim().strip_prefix("ref: refs/heads/").map(str::to_string));
+    let moved = std::fs::metadata(dir.join("logs").join("HEAD"))
+        .or_else(|_| std::fs::metadata(dir.join("HEAD")))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64);
+    (branch, moved)
+}
+
 /// Runs git and returns stdout; a non-zero exit becomes an error holding stderr.
 pub fn run(dir: &Path, args: &[&str]) -> GitResult<String> {
+    if let Some(sink) = SINK.with(|s| s.borrow().clone()) {
+        if args.first().is_some_and(|a| PROGRESS_COMMANDS.contains(a)) {
+            return run_with_progress(dir, args, &sink);
+        }
+    }
     let out = base_command(dir)
         .args(args)
         .stdin(Stdio::null())
@@ -272,6 +342,72 @@ pub fn run(dir: &Path, args: &[&str]) -> GitResult<String> {
             msg = format!("git {} failed", args.first().unwrap_or(&""));
         }
         Err(GitError(msg))
+    }
+}
+
+/// [`run`] for a network command: reads stderr as it comes, sends each progress line to
+/// `sink` and keeps the other lines for the error message.
+fn run_with_progress(dir: &Path, args: &[&str], sink: &ProgressSink) -> GitResult<String> {
+    use std::io::Read;
+    let mut child = base_command(dir)
+        .arg(args[0])
+        .arg("--progress")
+        .args(&args[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| GitError(format!("Could not start git ({e}). Is git installed and on PATH?")))?;
+    // stdout on its own thread: a full pipe would stall git while stderr is being read.
+    let stdout = child.stdout.take().map(|mut out| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = out.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let mut messages = String::new();
+    if let Some(mut err) = child.stderr.take() {
+        // git redraws a progress line with '\r' and ends it with '\n': both end a line here.
+        let mut line = Vec::new();
+        let mut take_line = |line: &mut Vec<u8>| {
+            let text = String::from_utf8_lossy(line).into_owned();
+            line.clear();
+            match parse_progress(&text) {
+                Some(p) => {
+                    if let Ok(mut s) = sink.lock() {
+                        *s = Some(p);
+                    }
+                }
+                None if !text.trim().is_empty() => {
+                    messages.push_str(text.trim_end());
+                    messages.push('\n');
+                }
+                None => {}
+            }
+        };
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = err.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            for &b in &buf[..n] {
+                if b == b'\r' || b == b'\n' {
+                    take_line(&mut line);
+                } else {
+                    line.push(b);
+                }
+            }
+        }
+        take_line(&mut line);
+    }
+    let status = child.wait().map_err(|e| GitError(format!("git did not finish ({e})")))?;
+    let out = String::from_utf8_lossy(&stdout.and_then(|t| t.join().ok()).unwrap_or_default()).into_owned();
+    if status.success() {
+        Ok(out)
+    } else {
+        let msg = messages.trim().to_string();
+        Err(GitError(if !msg.is_empty() { msg } else if !out.trim().is_empty() { out.trim().to_string() } else { format!("git {} failed", args[0]) }))
     }
 }
 

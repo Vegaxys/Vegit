@@ -175,15 +175,6 @@ pub fn card(pal: &Palette) -> egui::Frame {
         .inner_margin(egui::Margin::same(10))
 }
 
-/// One tile of the home screen: a rounded block standing on the canvas.
-pub fn tile(pal: &Palette) -> egui::Frame {
-    egui::Frame::new()
-        .fill(pal.panel)
-        .stroke(egui::Stroke::new(1.0, pal.border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::same(8))
-}
-
 /// One flush region of the repository window (side panel, content), filled edge to edge;
 /// the 1 px separator lines between panels draw the borders (Vemark: hairlines, no gaps).
 pub fn fill_pane<R>(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {

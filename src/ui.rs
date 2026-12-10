@@ -13,7 +13,7 @@ use crate::forge::Forge;
 use crate::git::{self, FileState, RefKind};
 use crate::icons::{self, Icon};
 use crate::theme::{self, LaneMode, Palette, ThemeChoice};
-use crate::util::{accent_button, card, fill_pane, icon_label, tile};
+use crate::util::{accent_button, card, fill_pane, icon_label};
 use crate::{ui_detail, ui_graph, ui_side};
 
 /// Frames drawn before the `--screenshot` picture is taken.
@@ -27,6 +27,9 @@ impl eframe::App for VegitApp {
         self.ensure_theme(&ctx);
         self.pump_jobs(&ctx);
         let pal = self.palette();
+        // Before any widget reads the input: a running change locks the window.
+        let blocking = self.blocking();
+        self.overlay.begin_frame(&ctx, blocking);
 
         if ui.input(|i| i.key_pressed(egui::Key::F5)) {
             self.actions.push(Action::Refresh);
@@ -41,18 +44,11 @@ impl eframe::App for VegitApp {
             }
         }
         let window = ui.max_rect();
-        if ctx.input(|i| i.key_pressed(egui::Key::F9)) {
-            self.shuffle_backdrop();
+        if self.dialog.is_none() && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::O)) {
+            open_folder_dialog(&mut self.actions);
         }
-        // The repository window is flush panels; only the home screen's tiles stand on the
-        // canvas, with the halftone between them.
         let home = self.show_home || self.tabs.is_empty();
-        let bg = ctx.layer_painter(egui::LayerId::background());
-        if home {
-            crate::backdrop::paint(&bg, window, &self.backdrop_look(), pal.canvas, pal.accent);
-        } else {
-            bg.rect_filled(window, CornerRadius::ZERO, pal.canvas);
-        }
+        ctx.layer_painter(egui::LayerId::background()).rect_filled(window, CornerRadius::ZERO, pal.canvas);
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         if !maximized {
             resize_edges(&ctx, window);
@@ -64,8 +60,9 @@ impl eframe::App for VegitApp {
             .show(ui, |ui| self.tab_strip(ui, &pal));
 
         if home {
+            self.home_status_bar(ui, &pal);
             egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(egui::Margin::same(24)))
+                .frame(egui::Frame::new().fill(pal.panel))
                 .show(ui, |ui| self.home(ui, &pal));
         } else {
             self.repo_view(ui, &pal);
@@ -88,6 +85,9 @@ impl eframe::App for VegitApp {
             ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("window_outline")))
                 .rect_stroke(window, CornerRadius::ZERO, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
         }
+        // Last, over everything else but the title bar.
+        let content = Rect::from_min_max(pos2(window.left(), window.top() + TITLE_H), window.max);
+        self.overlay.paint(&ctx, content, &pal);
         self.handle(&ctx);
         self.screenshot_tick(&ctx);
     }
@@ -148,56 +148,80 @@ impl VegitApp {
 
             // Tabs: the active one is filled with the ribbon colour and opens into the ribbon
             // right under it (Vemark title bar); the others are quiet labels on the chrome.
+            // They share what the buttons on the right leave (measured on the last frame), so
+            // a long row of tabs narrows instead of sliding under them.
+            let locked = self.overlay.locked();
             self.active_tab_rect = None;
             let name_font = egui::FontId::proportional(13.0);
             ui.spacing_mut().item_spacing.x = 2.0;
-            for i in 0..self.tabs.len() {
+            let right_id = ui.scope_id().with("title_right_w");
+            let right_w: f32 = ui.data(|d| d.get_temp(right_id)).unwrap_or(420.0);
+            let room = ui.available_width() - right_w - PLUS_W - 16.0 - self.tabs.len() as f32 * 2.0;
+            let natural: Vec<f32> = self
+                .tabs
+                .iter()
+                .map(|t| TAB_CHROME_W + ui.painter().layout_no_wrap(t.name.clone(), name_font.clone(), pal.text).size().x.min(220.0))
+                .collect();
+            let widths = fit_widths(&natural, room, MIN_TAB_W);
+            for (i, &w) in widths.iter().enumerate() {
                 let active = i == self.active && !self.show_home;
                 let name = self.tabs[i].name.clone();
-                let text_w = ui.painter().layout_no_wrap(name.clone(), name_font.clone(), pal.text).size().x.min(220.0);
-                let pad = 12.0;
-                let w = pad + 16.0 + 8.0 + text_w + 8.0 + 20.0 + 6.0;
                 let (r, resp) = ui.allocate_exact_size(vec2(w, TAB_H), Sense::click());
+                let resp = if locked { resp.on_hover_text(&name) } else { resp };
                 if active {
                     ui.painter().rect_filled(r, CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, pal.ribbon);
                     self.active_tab_rect = Some(r);
-                } else if resp.hovered() {
+                } else if resp.hovered() && !locked {
                     ui.painter().rect_filled(r.shrink2(vec2(0.0, 3.0)), CornerRadius::same(6), pal.hover);
                 }
                 let text_col = if active { pal.text } else { pal.text2() };
-                icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + pad + 8.0, r.center().y), vec2(16.0, 16.0)), Icon::Folder, text_col);
-                let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), name_font.clone(), text_col);
-                job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
-                let g = ui.painter().layout_job(job);
-                let ty = r.center().y - g.size().y / 2.0;
-                ui.painter().galley(pos2(r.left() + pad + 24.0, ty), g, text_col);
-                // Close cross at the right of the name.
-                let close = Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(20.0, 20.0));
-                let cr = ui.interact(close, ui.scope_id().with(("close_tab", i)), Sense::click());
-                if cr.hovered() {
-                    ui.painter().rect_filled(close, CornerRadius::same(4), pal.hover);
+                // Narrowed tabs drop the name first, then the close cross (middle click
+                // still closes them).
+                let with_close = w >= 46.0;
+                let text_w = w - TAB_CHROME_W;
+                let icon_x = if text_w < 12.0 && !with_close { r.center().x } else { r.left() + 12.0 + 8.0 };
+                icons::paint(ui.painter(), Rect::from_center_size(pos2(icon_x, r.center().y), vec2(16.0, 16.0)), Icon::Folder, text_col);
+                if text_w >= 12.0 {
+                    let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), name_font.clone(), text_col);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+                    let g = ui.painter().layout_job(job);
+                    let ty = r.center().y - g.size().y / 2.0;
+                    ui.painter().galley(pos2(r.left() + 36.0, ty), g, text_col);
                 }
-                let c = close.center();
-                let xs = Stroke::new(1.3, if cr.hovered() { pal.text } else { pal.muted });
-                ui.painter().line_segment([c - vec2(4.0, 4.0), c + vec2(4.0, 4.0)], xs);
-                ui.painter().line_segment([c + vec2(-4.0, 4.0), c + vec2(4.0, -4.0)], xs);
-                if cr.on_hover_text("Close tab").clicked() {
+                let mut close_clicked = false;
+                if with_close {
+                    let close = Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(20.0, 20.0));
+                    let cr = ui.interact(close, ui.scope_id().with(("close_tab", i)), Sense::click());
+                    let hot = cr.hovered() && !locked;
+                    if hot {
+                        ui.painter().rect_filled(close, CornerRadius::same(4), pal.hover);
+                    }
+                    let c = close.center();
+                    let xs = Stroke::new(1.3, if hot { pal.text } else { pal.muted });
+                    ui.painter().line_segment([c - vec2(4.0, 4.0), c + vec2(4.0, 4.0)], xs);
+                    ui.painter().line_segment([c + vec2(-4.0, 4.0), c + vec2(4.0, -4.0)], xs);
+                    close_clicked = cr.on_hover_text("Close tab").clicked();
+                }
+                if locked {
+                    continue;
+                }
+                if close_clicked || resp.middle_clicked() {
                     self.actions.push(Action::CloseTab(i));
                 } else if resp.on_hover_text(name).clicked() {
                     self.actions.push(Action::SwitchTab(i));
                 }
             }
             // "+" opens the home screen (open, clone or create).
-            let (pr, presp) = ui.allocate_exact_size(vec2(34.0, TAB_H), Sense::click());
+            let (pr, presp) = ui.allocate_exact_size(vec2(PLUS_W, TAB_H), Sense::click());
             let plus = Rect::from_center_size(pr.center(), vec2(26.0, 26.0));
-            if presp.hovered() || self.show_home {
+            if (presp.hovered() && !locked) || self.show_home {
                 ui.painter().rect_filled(plus, CornerRadius::same(6), if self.show_home { pal.selected } else { pal.hover });
             }
             let c = plus.center();
             let ps = Stroke::new(1.5, pal.text2());
             ui.painter().line_segment([c - vec2(7.0, 0.0), c + vec2(7.0, 0.0)], ps);
             ui.painter().line_segment([c - vec2(0.0, 7.0), c + vec2(0.0, 7.0)], ps);
-            if presp.on_hover_text("Open, clone or create a repository").clicked() {
+            if presp.on_hover_text("Open, clone or create a repository").clicked() && !locked {
                 self.actions.push(Action::ShowHome);
             }
 
@@ -208,21 +232,26 @@ impl VegitApp {
                 w.inactive.weak_bg_fill = Color32::TRANSPARENT;
                 w.inactive.bg_stroke = Stroke::NONE;
                 w.hovered.bg_stroke = Stroke::NONE;
+                // The window buttons stay live under the loading overlay; the rest waits.
                 window_buttons(ui, pal);
                 ui.add_space(6.0);
-                let access_btn = egui::Button::image_and_text(icons::image(ui.ctx(), Icon::Key, 16.0, pal.text), "Access").corner_radius(CornerRadius::same(8));
-                if ui.add(access_btn).on_hover_text("Sign in to reach private repositories").clicked() {
-                    self.actions.push(Action::Dialog(Dialog::Access(AccessForm { host: "github.com".into(), ..Default::default() })));
+                ui.add_enabled_ui(!locked, |ui| {
+                    let access_btn = egui::Button::image_and_text(icons::image(ui.ctx(), Icon::Key, 16.0, pal.text), "Access").corner_radius(CornerRadius::same(8));
+                    if ui.add(access_btn).on_hover_text("Sign in to reach private repositories").clicked() {
+                        self.actions.push(Action::Dialog(Dialog::Access(AccessForm { host: "github.com".into(), ..Default::default() })));
+                    }
+                    if icons::icon_button(ui, Icon::Settings, pal.text2(), Color32::TRANSPARENT, pal.hover).on_hover_text("Settings").clicked() {
+                        self.actions.push(Action::Dialog(Dialog::Settings));
+                    }
+                    self.theme_menu(ui, pal);
+                });
+                if self.working_quietly() && !locked {
+                    let what: Vec<&str> = self.busy.iter().filter(|b| !b.blocks).map(|b| b.label.as_str()).collect();
+                    let tip = if what.is_empty() { "Reading the repository".to_string() } else { what.join(", ") };
+                    ui.add(egui::Spinner::new().size(14.0).color(pal.muted)).on_hover_text(tip);
                 }
-                if icons::icon_button(ui, Icon::Settings, pal.text2(), Color32::TRANSPARENT, pal.hover).on_hover_text("Settings").clicked() {
-                    self.actions.push(Action::Dialog(Dialog::Settings));
-                }
-                self.theme_menu(ui, pal);
-                if !self.busy.is_empty() || self.pending > 0 {
-                    ui.add(egui::Spinner::new());
-                    let what = if self.busy.is_empty() { "Working".to_string() } else { self.busy.join(", ") };
-                    ui.label(RichText::new(format!("{what}…")).color(pal.muted));
-                }
+                let used = ui.min_rect().width();
+                ui.data_mut(|d| d.insert_temp(right_id, used));
             });
         });
     }
@@ -560,201 +589,185 @@ impl VegitApp {
         self.actions = acts;
     }
 
+    /// The home screen (Vemark start page): one centred column with the main actions, the
+    /// clone row, the recent repositories and the private access banner.
     fn home(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let mut acts = Vec::new();
         let busy = !self.busy.is_empty();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(12.0);
-                ui.label(RichText::new("Welcome to Vegit").size(34.0).strong());
-                ui.label(RichText::new("See your project's history, stage changes and share your work.").color(pal.muted));
-                ui.add_space(20.0);
-            });
-            // Tiles are placed in exact rectangles: one width for the block, the same gap
-            // between every tile and between rows, nothing sticking out on the right.
-            let gap = 10.0;
             let full = ui.available_width();
-            let width = full.min(880.0);
+            let width = (full - 64.0).clamp(320.0, 760.0);
             let x0 = ui.cursor().left() + (full - width) / 2.0;
-            let mut y = ui.cursor().top();
-            let rect_of = |i: usize, n: usize, y: f32| {
-                let w = (width - gap * (n as f32 - 1.0)) / n as f32;
-                Rect::from_min_size(pos2(x0 + i as f32 * (w + gap), y), vec2(w, 10_000.0))
-            };
-            let mut bottom = y;
-            let place = |ui: &mut egui::Ui, r: Rect, f: &mut dyn FnMut(&mut egui::Ui)| {
-                let got = ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| f(ui)).response.rect;
-                got.bottom()
-            };
+            let column = Rect::from_min_size(pos2(x0, ui.cursor().top() + 56.0), vec2(width, f32::INFINITY));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                ui.set_width(width);
+                let (logo, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
+                icons::paint_logo(ui.painter(), logo);
+                ui.add_space(14.0);
+                ui.label(RichText::new("Open a repository").size(26.0).strong().color(pal.text));
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("See your project's history, stage changes and share your work. Vegit drives your own git install, so your credentials, hooks and SSH keys behave as they do in a terminal.")
+                        .size(14.0)
+                        .color(pal.text2()),
+                );
+                ui.add_space(20.0);
 
-            // Row 1: open and clone.
-            bottom = bottom.max(place(ui, rect_of(0, 2, y), &mut |ui| {
-                home_tile(ui, pal, "row0", |ui| {
-                    ui.label(RichText::new("Open a repository").strong().size(18.0));
-                    ui.label(RichText::new("Pick a folder that is already a git project.").color(pal.muted));
-                }, |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.home.open_path).hint_text("C:\\path\\to\\project").desired_width(f32::INFINITY));
-                    ui.horizontal(|ui| {
-                        if ui.button("Browse…").clicked() {
-                            if let Some(p) = rfd::FileDialog::new().set_title("Open a repository").pick_folder() {
-                                self.home.open_path = p.display().to_string();
-                                acts.push(Action::OpenRepo(p));
-                            }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    let open = egui::Button::image_and_text(icons::image(ui.ctx(), Icon::FolderOpen, 18.0, pal.accent_text), RichText::new("Open a folder").size(14.0).strong().color(pal.accent_text))
+                        .shortcut_text(RichText::new("Ctrl O").size(11.5).color(pal.accent_text.gamma_multiply(0.75)))
+                        .fill(pal.accent)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(vec2(0.0, 38.0));
+                    if ui.add(open).on_hover_text("Pick a folder that is already a git project").clicked() {
+                        open_folder_dialog(&mut acts);
+                    }
+                    if ghost_link(ui, pal, Icon::Box, "New repository").on_hover_text("Turn a folder into a git project").clicked() {
+                        if let Some(p) = rfd::FileDialog::new().set_title("Turn which folder into a repository?").set_directory(dirs_home()).pick_folder() {
+                            acts.push(Action::InitRepo(p));
                         }
-                        if ui.add_enabled(!self.home.open_path.trim().is_empty(), accent_button("Open", pal)).clicked() {
-                            acts.push(Action::OpenRepo(PathBuf::from(self.home.open_path.trim())));
-                        }
-                    });
-                });
-            }));
-            bottom = bottom.max(place(ui, rect_of(1, 2, y), &mut |ui| {
-                home_tile(ui, pal, "row0", |ui| {
-                    ui.label(RichText::new("Clone from a URL").strong().size(18.0));
-                    ui.label(RichText::new("Public or private: for a private one a sign-in window opens, or use Access first.").color(pal.muted));
-                }, |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.home.clone_url).hint_text("https://github.com/team/project.git").desired_width(f32::INFINITY));
-                    // Button first from the right, then the field takes exactly what is left,
-                    // so the row never pushes the tile wider.
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Browse…").clicked() {
-                                if let Some(p) = rfd::FileDialog::new().set_title("Clone into which folder?").pick_folder() {
-                                    self.home.clone_dest = p.display().to_string();
-                                }
-                            }
-                            ui.add(egui::TextEdit::singleline(&mut self.home.clone_dest).desired_width(ui.available_width()));
-                        });
-                    });
-                    let url = self.home.clone_url.trim().to_string();
-                    // Clone options, closed by default (doc: branch, recent history, submodules).
-                    egui::CollapsingHeader::new(RichText::new("More options").color(pal.text2())).id_salt("clone_more").default_open(false).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("Branch");
-                            match &self.home.heads {
-                                Some(Ok(heads)) if !heads.is_empty() => {
-                                    let shown = if self.home.clone_branch.is_empty() { "default".to_string() } else { self.home.clone_branch.clone() };
-                                    egui::ComboBox::from_id_salt("clone_branch").width(200.0).selected_text(shown).show_ui(ui, |ui| {
-                                        crate::util::menu_pad(ui);
-                                        ui.selectable_value(&mut self.home.clone_branch, String::new(), "default");
-                                        for h in heads {
-                                            ui.selectable_value(&mut self.home.clone_branch, h.clone(), h);
-                                        }
-                                    });
-                                }
-                                _ => {
-                                    ui.add(egui::TextEdit::singleline(&mut self.home.clone_branch).hint_text("default").desired_width(160.0));
-                                    if ui.add_enabled(!url.is_empty(), egui::Button::new("List branches")).on_hover_text("git ls-remote --heads").clicked() {
-                                        acts.push(Action::ListHeads(url.clone()));
-                                    }
-                                    if let Some(Err(e)) = &self.home.heads {
-                                        ui.label(RichText::new(crate::git::explain_remote_error(e)).size(11.5).color(pal.removed));
-                                    }
-                                }
-                            }
-                        });
-                        ui.checkbox(&mut self.home.clone_recent, "Only recent history (faster)").on_hover_text("--depth 1: the full history can be loaded later from the repository menu");
-                        ui.checkbox(&mut self.home.clone_submodules, "Include submodules").on_hover_text("--recurse-submodules");
-                    });
-                    if ui.add_enabled(!url.is_empty() && !busy, accent_button("Clone", pal)).clicked() {
-                        let name = url.trim_end_matches('/').trim_end_matches(".git").rsplit(['/', ':']).next().unwrap_or("repo").to_string();
-                        let dest = PathBuf::from(self.home.clone_dest.trim()).join(name);
-                        acts.push(Action::Clone { url, dest });
                     }
-                });
-            }));
-            y = bottom + gap;
-
-            // Row 2: new, private access, sample. Their actions sit at the bottom left.
-            bottom = bottom.max(place(ui, rect_of(0, 3, y), &mut |ui| {
-                home_tile(ui, pal, "row1", |ui| {
-                    ui.label(RichText::new("New repository").strong().size(18.0));
-                    ui.label(RichText::new("Turn a folder into a git project.").color(pal.muted));
-                }, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Browse…").clicked() {
-                                if let Some(p) = rfd::FileDialog::new().set_directory(dirs_home()).pick_folder() {
-                                    self.home.init_path = p.display().to_string();
-                                }
-                            }
-                            ui.add(egui::TextEdit::singleline(&mut self.home.init_path).hint_text("Folder").desired_width(ui.available_width()));
-                        });
-                    });
-                    if ui.add_enabled(!self.home.init_path.trim().is_empty(), accent_button("Create", pal)).clicked() {
-                        acts.push(Action::InitRepo(PathBuf::from(self.home.init_path.trim())));
-                    }
-                });
-            }));
-            bottom = bottom.max(place(ui, rect_of(1, 3, y), &mut |ui| {
-                home_tile(ui, pal, "row1", |ui| {
-                    ui.label(RichText::new("Private repositories").strong().size(18.0));
-                    ui.label(RichText::new("Sign in once with a token or an SSH key. Free, like git itself.").color(pal.muted));
-                }, |ui| {
-                    if ui.add(accent_button("Set up access", pal)).clicked() {
-                        acts.push(Action::Dialog(Dialog::Access(AccessForm { host: "github.com".into(), ..Default::default() })));
-                    }
-                });
-            }));
-            bottom = bottom.max(place(ui, rect_of(2, 3, y), &mut |ui| {
-                home_tile(ui, pal, "row1", |ui| {
-                    ui.label(RichText::new("Try the sample").strong().size(18.0));
-                    ui.label(RichText::new("A small made-up project. Nothing on disk is touched.").color(pal.muted));
-                }, |ui| {
-                    if ui.button("Open the sample").clicked() {
+                    if ghost_link(ui, pal, Icon::Commit, "Try the sample").on_hover_text("A small made-up project. Nothing on disk is touched.").clicked() {
                         acts.push(Action::OpenSample);
                     }
                 });
-            }));
-            y = bottom + gap;
 
-            // Recent: each line is one big clickable row.
-            if !self.settings.recent.is_empty() {
-                let recent = self.settings.recent.clone();
-                bottom = bottom.max(place(ui, rect_of(0, 1, y), &mut |ui| {
-                    home_tile(ui, pal, "recent", |ui| {
-                        ui.label(RichText::new("Recent").strong().size(18.0));
-                        ui.add_space(2.0);
-                        for r in &recent {
-                            let name = std::path::Path::new(r).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| r.clone());
-                            let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
-                            let p = ui.painter();
-                            if resp.hovered() {
-                                p.rect_filled(row, CornerRadius::same(5), pal.hover);
-                            }
-                            let g = p.layout_no_wrap(name, egui::FontId::proportional(14.0), pal.text);
-                            let w = g.size().x;
-                            p.galley(pos2(row.left() + 8.0, row.center().y - g.size().y / 2.0), g, pal.text);
-                            p.text(pos2(row.left() + 18.0 + w, row.center().y), egui::Align2::LEFT_CENTER, r, egui::FontId::proportional(12.0), pal.muted);
-                            if resp.on_hover_text("Open this repository").clicked() {
-                                acts.push(Action::OpenRepo(PathBuf::from(r)));
-                            }
+                ui.add_space(32.0);
+                crate::util::section_title(ui, "Clone from a URL", pal);
+                ui.add_space(4.0);
+                self.clone_row(ui, pal, busy, &mut acts);
+
+                if !self.settings.recent.is_empty() {
+                    ui.add_space(30.0);
+                    crate::util::section_title(ui, "Recent", pal);
+                    ui.add_space(4.0);
+                    let recent = self.settings.recent.clone();
+                    for r in &recent {
+                        if !self.home.glances.contains_key(r) {
+                            self.home.glances.insert(r.clone(), git::head_glance(std::path::Path::new(r)));
                         }
-                    }, |_| {});
-                }));
-            }
-            // Tell the scroll area how tall the content is.
-            let used = Rect::from_min_max(pos2(x0, ui.min_rect().top()), pos2(x0 + width, bottom + 16.0));
-            ui.allocate_rect(used, Sense::hover());
-        });
-        // Tiles of a row take the height of the tallest one, measured on the previous frame.
-        let ctx = ui.ctx().clone();
-        let mut changed = false;
-        ctx.data_mut(|d| {
-            for row in ["row0", "row1", "recent"] {
-                let id = egui::Id::unique(("home_row", row));
-                let next: f32 = d.get_temp(id.with("next")).unwrap_or(0.0);
-                let cur: f32 = d.get_temp(id).unwrap_or(0.0);
-                if (next - cur).abs() > 0.5 {
-                    d.insert_temp(id, next);
-                    changed = true;
+                    }
+                    if let Some(open) = recent_list(ui, pal, &recent, &self.home.glances) {
+                        acts.push(Action::OpenRepo(PathBuf::from(open)));
+                    }
                 }
-                d.insert_temp(id.with("next"), 0.0f32);
+
+                ui.add_space(26.0);
+                egui::Frame::new().fill(pal.selected).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                        icons::paint(ui.painter(), r, Icon::Key, pal.accent_ink);
+                        ui.add_space(4.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let setup = egui::Button::new(RichText::new("Set up access").color(pal.text)).fill(pal.panel).corner_radius(CornerRadius::same(8)).min_size(vec2(0.0, 32.0));
+                            if ui.add(setup).clicked() {
+                                acts.push(Action::Dialog(Dialog::Access(AccessForm { host: "github.com".into(), ..Default::default() })));
+                            }
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                let mut job = egui::text::LayoutJob::default();
+                                let font = egui::FontId::proportional(13.5);
+                                job.append("Private repositories. ", 0.0, egui::TextFormat { font_id: font.clone(), color: pal.accent_ink, ..Default::default() });
+                                job.append("Sign in once with a token or an SSH key. Free, like git itself.", 0.0, egui::TextFormat { font_id: font, color: pal.text, ..Default::default() });
+                                job.wrap.max_width = ui.available_width();
+                                ui.label(job);
+                            });
+                        });
+                    });
+                });
+                ui.add_space(40.0);
+            });
+        });
+        self.actions.extend(acts);
+    }
+
+    /// The clone row: address, destination folder and Clone, with the options folded below.
+    fn clone_row(&mut self, ui: &mut egui::Ui, pal: &Palette, busy: bool, acts: &mut Vec<Action>) {
+        let url = self.home.clone_url.trim().to_string();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let clone_w = 72.0;
+            let dest_w = ((ui.available_width() - clone_w - 16.0) * 0.36).max(140.0);
+            let url_w = ui.available_width() - clone_w - dest_w - 16.0;
+            let field = egui::TextEdit::singleline(&mut self.home.clone_url)
+                .hint_text("https://github.com/team/project.git")
+                .margin(egui::Margin { left: 32, right: 8, top: 8, bottom: 8 })
+                .desired_width(url_w);
+            let r = ui.add(field).rect;
+            icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(16.0, 16.0)), Icon::Link, pal.muted);
+            let dest = egui::TextEdit::singleline(&mut self.home.clone_dest).margin(egui::Margin { left: 32, right: 8, top: 8, bottom: 8 }).desired_width(dest_w);
+            let r = ui.add(dest).on_hover_text("The folder the copy goes into").rect;
+            // The folder icon doubles as the Browse button.
+            let pick = Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(24.0, 24.0));
+            let pr = ui.interact(pick, ui.scope_id().with("clone_dest_browse"), Sense::click());
+            if pr.hovered() {
+                ui.painter().rect_filled(pick, CornerRadius::same(5), pal.hover);
+            }
+            icons::paint(ui.painter(), pick.shrink(4.0), Icon::Folder, if pr.hovered() { pal.text } else { pal.muted });
+            if pr.on_hover_text("Choose the folder").clicked() {
+                if let Some(p) = rfd::FileDialog::new().set_title("Clone into which folder?").pick_folder() {
+                    self.home.clone_dest = p.display().to_string();
+                }
+            }
+            let clone = egui::Button::new("Clone").min_size(vec2(clone_w, 34.0)).corner_radius(CornerRadius::same(8));
+            if ui.add_enabled(!url.is_empty() && !busy, clone).clicked() {
+                let name = clone_name(&url);
+                let dest = PathBuf::from(self.home.clone_dest.trim()).join(name);
+                acts.push(Action::Clone { url: url.clone(), dest });
             }
         });
-        if changed {
-            ctx.request_repaint();
+        if !url.is_empty() {
+            let into = std::path::Path::new(self.home.clone_dest.trim()).join(clone_name(&url));
+            ui.add_space(2.0);
+            ui.label(RichText::new(format!("Will be cloned into {}", into.display())).size(12.5).color(pal.muted));
         }
-        self.actions.extend(acts);
+        // Clone options, closed by default (branch, recent history, submodules).
+        egui::CollapsingHeader::new(RichText::new("More options").size(12.5).color(pal.text2())).id_salt("clone_more").default_open(false).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Branch");
+                match &self.home.heads {
+                    Some(Ok(heads)) if !heads.is_empty() => {
+                        let shown = if self.home.clone_branch.is_empty() { "default".to_string() } else { self.home.clone_branch.clone() };
+                        egui::ComboBox::from_id_salt("clone_branch").width(200.0).selected_text(shown).show_ui(ui, |ui| {
+                            crate::util::menu_pad(ui);
+                            ui.selectable_value(&mut self.home.clone_branch, String::new(), "default");
+                            for h in heads {
+                                ui.selectable_value(&mut self.home.clone_branch, h.clone(), h);
+                            }
+                        });
+                    }
+                    _ => {
+                        ui.add(egui::TextEdit::singleline(&mut self.home.clone_branch).hint_text("default").desired_width(160.0));
+                        if ui.add_enabled(!url.is_empty(), egui::Button::new("List branches")).on_hover_text("git ls-remote --heads").clicked() {
+                            acts.push(Action::ListHeads(url.clone()));
+                        }
+                        if let Some(Err(e)) = &self.home.heads {
+                            ui.label(RichText::new(crate::git::explain_remote_error(e)).size(11.5).color(pal.removed));
+                        }
+                    }
+                }
+            });
+            ui.checkbox(&mut self.home.clone_recent, "Only recent history (faster)").on_hover_text("--depth 1: the full history can be loaded later from the repository menu");
+            ui.checkbox(&mut self.home.clone_submodules, "Include submodules").on_hover_text("--recurse-submodules");
+        });
+    }
+
+    /// The home screen's status bar, like the repository one but with nothing open.
+    fn home_status_bar(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        egui::Panel::bottom("home_statusbar")
+            .frame(egui::Frame::new().fill(pal.ribbon).inner_margin(egui::Margin::symmetric(12, 0)))
+            .show_separator_line(true)
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.set_min_height(28.0);
+                    ui.label(RichText::new("No repository open").size(11.5).color(pal.muted));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(concat!("Vegit ", env!("CARGO_PKG_VERSION"))).size(11.5).color(pal.muted));
+                    });
+                });
+            });
     }
 
     fn dialogs(&mut self, ctx: &egui::Context, pal: &Palette) {
@@ -765,12 +778,13 @@ impl VegitApp {
         let mut keep = true;
         let mut acts = Vec::new();
         let modal = egui::Modal::new(egui::Id::unique("dialog"))
-            .frame(egui::Frame::new().fill(pal.panel).stroke(Stroke::new(1.0, pal.border)).corner_radius(CornerRadius::same(12)).inner_margin(egui::Margin::same(18)))
+            // The settings sheet draws its own margins: its page list runs to the edges.
+            .frame(egui::Frame::new().fill(pal.panel).stroke(Stroke::new(1.0, pal.border)).corner_radius(CornerRadius::same(12)).inner_margin(egui::Margin::same(if matches!(dialog, Dialog::Settings) { 0 } else { 18 })))
             .show(ctx, |ui| {
                 ui.set_width(match dialog {
                     Dialog::NewPullRequest(_) => 620.0,
                     Dialog::Access(_) => 540.0,
-                    Dialog::Settings => 700.0,
+                    Dialog::Settings => 820.0,
                     ref d => crate::ui_quick::width(d).unwrap_or(400.0),
                 });
                 let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -1167,180 +1181,236 @@ fn font_combo(ui: &mut egui::Ui, id: &str, value: &mut Option<String>, preset_la
     });
 }
 
-/// The settings window: appearance (preset, interface colour, fonts, branch colours)
-/// and graph options. Changes apply immediately and are saved with the window.
+/// The pages of the settings window.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsPage {
+    Appearance,
+    Graph,
+    Identity,
+}
+
+impl SettingsPage {
+    const ALL: [SettingsPage; 3] = [SettingsPage::Appearance, SettingsPage::Graph, SettingsPage::Identity];
+
+    fn label(self) -> &'static str {
+        match self {
+            SettingsPage::Appearance => "Appearance",
+            SettingsPage::Graph => "History graph",
+            SettingsPage::Identity => "Identity",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            SettingsPage::Appearance => Icon::Palette,
+            SettingsPage::Graph => Icon::Branch,
+            SettingsPage::Identity => Icon::Key,
+        }
+    }
+}
+
+/// Screenshot mode: opens the settings window on the page named `name` (`graph`, `identity`).
+pub(crate) fn preview_settings_page(ctx: &egui::Context, name: &str) {
+    let page = match name {
+        "graph" => SettingsPage::Graph,
+        "identity" => SettingsPage::Identity,
+        _ => SettingsPage::Appearance,
+    };
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("settings_page"), page));
+}
+
+/// Height of the settings window; its pages scroll inside.
+const SETTINGS_H: f32 = 580.0;
+/// Width of its list of pages.
+const SETTINGS_NAV_W: f32 = 196.0;
+
+/// The settings window (Vemark settings sheet): the pages listed on the left, the chosen
+/// one on the right as rows split by hairlines. Changes apply at once and are saved with
+/// the window.
 fn settings_dialog(ui: &mut egui::Ui, s: &mut Settings, identity: Option<&git::Identity>, pal: &Palette, acts: &mut Vec<Action>) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Settings").size(22.0).strong());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if icons::ghost_button(ui, Icon::Close, 16.0, pal.text2(), pal.hover).on_hover_text("Close").clicked() {
-                ui.data_mut(|d| d.insert_temp(egui::Id::unique("dialog_cancel"), true));
-            }
+    let page_id = egui::Id::unique("settings_page");
+    let mut page = ui.data(|d| d.get_temp::<SettingsPage>(page_id)).unwrap_or(SettingsPage::Appearance);
+    let full = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), SETTINGS_H));
+    ui.allocate_rect(full, Sense::hover());
+    let nav = Rect::from_min_size(full.min, vec2(SETTINGS_NAV_W, SETTINGS_H));
+    ui.painter().rect_filled(nav, CornerRadius { nw: 12, sw: 12, ne: 0, se: 0 }, pal.side);
+    ui.painter().vline(nav.right(), nav.y_range(), Stroke::new(1.0, pal.border));
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(nav.shrink2(vec2(10.0, 16.0))), |ui| {
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            ui.label(RichText::new("Settings").size(17.0).strong().color(pal.text));
         });
+        ui.add_space(12.0);
+        for p in SettingsPage::ALL {
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+            let on = p == page;
+            if on {
+                ui.painter().rect_filled(r, CornerRadius::same(6), pal.selected);
+            } else if resp.hovered() {
+                ui.painter().rect_filled(r, CornerRadius::same(6), pal.hover);
+            }
+            let col = if on { pal.accent_ink } else { pal.text2() };
+            icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 18.0, r.center().y), vec2(16.0, 16.0)), p.icon(), col);
+            ui.painter().text(pos2(r.left() + 36.0, r.center().y), Align2::LEFT_CENTER, p.label(), egui::FontId::proportional(13.5), if on { pal.text } else { pal.text2() });
+            if resp.clicked() {
+                page = p;
+            }
+        }
     });
-    ui.add_space(6.0);
-    egui::ScrollArea::vertical().max_height(620.0).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        // Appearance
-        card(pal).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new("Theme preset").strong());
-            ui.label(RichText::new("The starting point; the options below adjust it.").size(12.0).color(pal.muted));
-            ui.add_space(4.0);
-            for (title, list) in [("Vemark", &ThemeChoice::BASE[..]), ("More themes", &ThemeChoice::EXTRA[..])] {
-                ui.add_space(4.0);
-                crate::util::section_title(ui, title, pal);
-                for &t in list {
-                    if preset_row(ui, t, s.theme == t, pal).clicked() {
-                        s.theme = t;
-                    }
-                }
-            }
-        });
-        ui.add_space(8.0);
-        card(pal).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new("Look").strong());
-            ui.add_space(4.0);
-            egui::Grid::new("look_grid").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
-                ui.label(RichText::new("Interface colour").color(pal.text2()));
-                ui.horizontal(|ui| {
-                    let mut custom = s.accent.is_some();
-                    if ui.checkbox(&mut custom, "Custom").changed() {
-                        s.accent = if custom { Some(pal.accent.to_array()[..3].try_into().unwrap_or([45, 140, 255])) } else { None };
-                    }
-                    if let Some(c) = s.accent.as_mut() {
-                        ui.color_edit_button_srgb(c);
-                    } else {
-                        ui.label(RichText::new("from the preset").color(pal.muted));
-                    }
-                });
-                ui.end_row();
 
-                let preset_fonts = s.theme.fonts();
-                let (ui_label, code_label) = preset_fonts.label.split_once(" · ").unwrap_or((preset_fonts.label, preset_fonts.label));
-                ui.label(RichText::new("Interface font").color(pal.text2()));
-                font_combo(ui, "ui_font", &mut s.ui_font, ui_label);
-                ui.end_row();
-                ui.label(RichText::new("Code font").color(pal.text2()));
-                font_combo(ui, "code_font", &mut s.code_font, code_label);
-                ui.end_row();
-                ui.label(RichText::new("Text size").color(pal.text2()));
-                ui.add(egui::Slider::new(&mut s.text_size, 11.0..=18.0).step_by(0.5));
-                ui.end_row();
-
-                ui.label(RichText::new("Branch colours").color(pal.text2()));
-                ui.horizontal(|ui| {
-                    egui::ComboBox::from_id_salt("lane_mode").width(200.0).selected_text(s.lane_mode.label()).show_ui(ui, |ui| {
-                        crate::util::menu_pad(ui);
-                        for m in LaneMode::ALL {
-                            ui.selectable_value(&mut s.lane_mode, m, m.label());
-                        }
-                    });
-                    match s.lane_mode {
-                        LaneMode::Unicolor => {
-                            ui.color_edit_button_srgb(&mut s.lane_color);
-                        }
-                        LaneMode::Random => {
-                            if ui.button("Shuffle").clicked() {
-                                s.lane_seed = s.lane_seed.wrapping_mul(31).wrapping_add(17);
-                            }
-                        }
-                        _ => {}
-                    }
-                });
-                ui.end_row();
-                ui.label("");
-                // Preview of the eight lane colours as little branch lines.
-                let (r, _) = ui.allocate_exact_size(vec2(260.0, 26.0), Sense::hover());
-                let p = ui.painter();
-                for (i, c) in pal.lanes.iter().enumerate() {
-                    let x = r.left() + 12.0 + i as f32 * 30.0;
-                    p.line_segment([pos2(x, r.top() + 2.0), pos2(x, r.bottom() - 2.0)], Stroke::new(2.5, *c));
-                    p.circle_filled(pos2(x, r.center().y), 6.0, *c);
-                    p.circle_filled(pos2(x, r.center().y), 3.0, pal.card);
+    let content = Rect::from_min_max(pos2(nav.right() + 1.0, full.top()), full.max).shrink2(vec2(24.0, 18.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(page.label()).size(18.0).strong().color(pal.text));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if icons::ghost_button(ui, Icon::Close, 16.0, pal.text2(), pal.hover).on_hover_text("Close").clicked() {
+                    ui.data_mut(|d| d.insert_temp(egui::Id::unique("dialog_cancel"), true));
                 }
-                ui.end_row();
             });
         });
-        ui.add_space(8.0);
-        card(pal).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new("Background").strong());
-            ui.label(RichText::new("A halftone pattern behind the home screen's tiles, in the interface colour.").size(12.0).color(pal.muted));
-            ui.add_space(4.0);
-            egui::CollapsingHeader::new(RichText::new("Advanced background settings").color(pal.text2()))
-                .id_salt("bg_advanced")
-                .default_open(true)
-                .show(ui, |ui| {
-                    use crate::backdrop::{Gradient, Graphic};
-                    egui::Grid::new("bg_grid").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
-                        ui.label(RichText::new("Pattern type").color(pal.text2()));
-                        egui::ComboBox::from_id_salt("bg_graphic").width(220.0).selected_text(s.bg_graphic.label()).show_ui(ui, |ui| {
-                            crate::util::menu_pad(ui);
-                            for g in Graphic::ALL {
-                                ui.selectable_value(&mut s.bg_graphic, g, g.label());
-                            }
-                        });
-                        ui.end_row();
-                        let random = s.bg_graphic == Graphic::Random;
-                        ui.label(RichText::new("Gradient").color(pal.text2()));
-                        ui.add_enabled_ui(!random, |ui| {
-                            egui::ComboBox::from_id_salt("bg_gradient").width(220.0).selected_text(s.bg_gradient.label()).show_ui(ui, |ui| {
-                                crate::util::menu_pad(ui);
-                                for g in Gradient::ALL {
-                                    ui.selectable_value(&mut s.bg_gradient, g, g.label());
-                                }
-                            });
-                        })
-                        .response
-                        .on_hover_text("How the halftone is sampled: which areas get big shapes and which get small ones.");
-                        ui.end_row();
-                        ui.label(RichText::new("Strength").color(pal.text2()));
-                        ui.add(egui::Slider::new(&mut s.bg_strength, 0.0..=1.0).show_value(false));
-                        ui.end_row();
-                        ui.label(RichText::new("Cell size").color(pal.text2()));
-                        ui.add(egui::Slider::new(&mut s.bg_cell, 8.0..=40.0).step_by(1.0).suffix(" pt"));
-                        ui.end_row();
-                    });
-                    if s.bg_graphic == Graphic::Random {
-                        ui.label(RichText::new("Random picks a pattern and a gradient at each launch; F9 picks another.").size(12.0).color(pal.muted));
-                    }
-                });
-        });
-        ui.add_space(8.0);
-        card(pal).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new("History graph").strong());
-            ui.add_space(4.0);
-            ui.checkbox(&mut s.pin_head, "Keep the current branch on the left of the graph");
-            ui.checkbox(&mut s.show_descriptions, "Show commit descriptions after the summary");
-            ui.checkbox(&mut s.show_avatars, "Show profile pictures")
-                .on_hover_text("Asks Gravatar (or GitHub for GitHub addresses) with a hash of each author's e-mail.");
-            if ui.button("Reset column widths").clicked() {
-                s.columns = crate::app::DEFAULT_COLUMNS;
-                s.columns_visible = [true; 6];
+        ui.add_space(10.0);
+        let footer_h = 48.0;
+        egui::ScrollArea::vertical().max_height(content.height() - 40.0 - footer_h).auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_width(ui.available_width() - 8.0);
+            match page {
+                SettingsPage::Appearance => appearance_page(ui, s, pal),
+                SettingsPage::Graph => graph_page(ui, s, pal),
+                SettingsPage::Identity => crate::ui_quick::identity_card(ui, identity, pal, acts),
             }
         });
         ui.add_space(8.0);
-        card(pal).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            crate::ui_quick::identity_card(ui, identity, pal, acts);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.add(accent_button("Done", pal)).clicked() {
+                ui.data_mut(|d| d.insert_temp(egui::Id::unique("dialog_cancel"), true));
+            }
+            if page == SettingsPage::Appearance && ui.button("Reset appearance").on_hover_text("Back to the preset's colours and fonts").clicked() {
+                let d = Settings::default();
+                s.accent = None;
+                s.ui_font = None;
+                s.code_font = None;
+                s.text_size = d.text_size;
+                s.lane_mode = d.lane_mode;
+            }
         });
     });
-    ui.add_space(10.0);
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if ui.add(accent_button("Done", pal)).clicked() {
-            ui.data_mut(|d| d.insert_temp(egui::Id::unique("dialog_cancel"), true));
+    ui.data_mut(|d| d.insert_temp(page_id, page));
+}
+
+/// Theme presets, interface colour, fonts and text size.
+fn appearance_page(ui: &mut egui::Ui, s: &mut Settings, pal: &Palette) {
+    for (title, list) in [("Vemark", &ThemeChoice::BASE[..]), ("More themes", &ThemeChoice::EXTRA[..])] {
+        crate::util::section_title(ui, title, pal);
+        ui.add_space(2.0);
+        bordered_list(ui, pal, |ui| {
+            for &t in list {
+                if preset_row(ui, t, s.theme == t, pal).clicked() {
+                    s.theme = t;
+                }
+            }
+        });
+        ui.add_space(16.0);
+    }
+    crate::util::section_title(ui, "Interface", pal);
+    setting_row(ui, pal, "Interface colour", Some("Buttons, selection and links. The preset's own by default."), |ui| {
+        if let Some(c) = s.accent.as_mut() {
+            ui.color_edit_button_srgb(c);
         }
-        if ui.button("Reset appearance").on_hover_text("Back to the preset's colours and fonts").clicked() {
-            let d = Settings::default();
-            s.accent = None;
-            s.ui_font = None;
-            s.code_font = None;
-            s.text_size = d.text_size;
-            s.lane_mode = d.lane_mode;
+        let mut custom = s.accent.is_some();
+        if ui.checkbox(&mut custom, "Custom").changed() {
+            s.accent = if custom { Some(pal.accent.to_array()[..3].try_into().unwrap_or([45, 140, 255])) } else { None };
         }
+    });
+    let preset_fonts = s.theme.fonts();
+    let (ui_label, code_label) = preset_fonts.label.split_once(" · ").unwrap_or((preset_fonts.label, preset_fonts.label));
+    setting_row(ui, pal, "Interface font", None, |ui| font_combo(ui, "ui_font", &mut s.ui_font, ui_label));
+    setting_row(ui, pal, "Code font", Some("Diffs, commit ids and file contents."), |ui| font_combo(ui, "code_font", &mut s.code_font, code_label));
+    setting_row(ui, pal, "Text size", None, |ui| {
+        ui.add(egui::Slider::new(&mut s.text_size, 11.0..=18.0).step_by(0.5));
+    });
+}
+
+/// Branch colours and the history table's options.
+fn graph_page(ui: &mut egui::Ui, s: &mut Settings, pal: &Palette) {
+    crate::util::section_title(ui, "Branches", pal);
+    setting_row(ui, pal, "Branch colours", Some("How the lines of the graph are coloured."), |ui| {
+        // Right to left: the extra control first, then the list.
+        match s.lane_mode {
+            LaneMode::Unicolor => {
+                ui.color_edit_button_srgb(&mut s.lane_color);
+            }
+            LaneMode::Random => {
+                if ui.button("Shuffle").clicked() {
+                    s.lane_seed = s.lane_seed.wrapping_mul(31).wrapping_add(17);
+                }
+            }
+            _ => {}
+        }
+        egui::ComboBox::from_id_salt("lane_mode").width(200.0).selected_text(s.lane_mode.label()).show_ui(ui, |ui| {
+            crate::util::menu_pad(ui);
+            for m in LaneMode::ALL {
+                ui.selectable_value(&mut s.lane_mode, m, m.label());
+            }
+        });
+    });
+    setting_row(ui, pal, "Preview", None, |ui| {
+        // The eight lane colours as little branch lines.
+        let (r, _) = ui.allocate_exact_size(vec2(240.0, 26.0), Sense::hover());
+        let p = ui.painter();
+        for (i, c) in pal.lanes.iter().enumerate() {
+            let x = r.left() + 12.0 + i as f32 * 30.0;
+            p.line_segment([pos2(x, r.top() + 2.0), pos2(x, r.bottom() - 2.0)], Stroke::new(2.5, *c));
+            p.circle_filled(pos2(x, r.center().y), 6.0, *c);
+            p.circle_filled(pos2(x, r.center().y), 3.0, pal.panel);
+        }
+    });
+    setting_row(ui, pal, "Current branch on the left", Some("Keeps the checked-out branch in the first column of the graph."), |ui| {
+        ui.checkbox(&mut s.pin_head, "");
+    });
+    ui.add_space(16.0);
+    crate::util::section_title(ui, "Commits", pal);
+    setting_row(ui, pal, "Descriptions", Some("Shows the first line of each description after the summary."), |ui| {
+        ui.checkbox(&mut s.show_descriptions, "");
+    });
+    setting_row(ui, pal, "Profile pictures", Some("Asks Gravatar (or GitHub for GitHub addresses) with a hash of each author's e-mail."), |ui| {
+        ui.checkbox(&mut s.show_avatars, "");
+    });
+    setting_row(ui, pal, "Column widths", Some("Back to the default widths, with every column shown."), |ui| {
+        if ui.button("Reset").clicked() {
+            s.columns = crate::app::DEFAULT_COLUMNS;
+            s.columns_visible = [true; 6];
+        }
+    });
+}
+
+/// One settings row: the name and its explanation on the left, the control on the right
+/// (laid out right to left, so add the rightmost widget first), a hairline under it.
+fn setting_row(ui: &mut egui::Ui, pal: &Palette, title: &str, hint: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(48.0);
+        let left_w = (ui.available_width() * 0.5).max(180.0);
+        ui.allocate_ui_with_layout(vec2(left_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(RichText::new(title).size(13.5).color(pal.text));
+            if let Some(h) = hint {
+                ui.label(RichText::new(h).size(12.0).color(pal.muted));
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
+    });
+    let r = ui.min_rect();
+    let y = ui.cursor().top();
+    ui.painter().hline(r.x_range(), y, Stroke::new(1.0, pal.border));
+    ui.add_space(1.0);
+}
+
+/// Rows inside one rounded hairline box (the theme lists).
+fn bordered_list(ui: &mut egui::Ui, pal: &Palette, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new().stroke(Stroke::new(1.0, pal.border)).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 2.0;
+        add(ui);
     });
 }
 
@@ -1516,38 +1586,115 @@ fn resize_edges(ctx: &egui::Context, window: Rect) {
     }
 }
 
-/// A home-screen tile: its body at the top, its footer (inputs and buttons) at the bottom
-/// left, and the height of the tallest tile of the same row (measured on the previous frame).
-fn home_tile(ui: &mut egui::Ui, pal: &Palette, row: &str, body: impl FnOnce(&mut egui::Ui), footer: impl FnOnce(&mut egui::Ui)) {
-    let id = egui::Id::unique(("home_row", row));
-    let target: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
-    // Remember this tile's footer height between frames (tiles are told apart by position).
-    let foot_id = egui::Id::unique(("home_foot", row, ui.max_rect().left() as i32));
-    let foot_prev: f32 = ui.data(|d| d.get_temp(foot_id)).unwrap_or(0.0);
-    tile(pal).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-            let spacing = ui.spacing().item_spacing.y;
-            // Measure the parts alone (scopes), so the padding never feeds on itself.
-            let body_h = ui.scope(|ui| body(ui)).response.rect.height();
-            let gap_min = 8.0;
-            let extra = (target - body_h - foot_prev - 2.0 * spacing - gap_min).max(0.0);
-            ui.add_space(gap_min + extra);
-            let foot_h = ui.scope(|ui| footer(ui)).response.rect.height();
-            let natural = body_h + foot_h + 2.0 * spacing + gap_min;
-            ui.data_mut(|d| {
-                d.insert_temp(foot_id, foot_h);
-                let key = id.with("next");
-                let m: f32 = d.get_temp(key).unwrap_or(0.0);
-                d.insert_temp(key, m.max(natural));
-            });
-        });
-    });
+/// Asks for a folder and opens it as a repository (home button and Ctrl+O).
+fn open_folder_dialog(acts: &mut Vec<Action>) {
+    if let Some(p) = rfd::FileDialog::new().set_title("Open a repository").pick_folder() {
+        acts.push(Action::OpenRepo(p));
+    }
+}
+
+/// The folder name a clone of `url` gets, as git itself picks it.
+fn clone_name(url: &str) -> String {
+    url.trim_end_matches('/').trim_end_matches(".git").rsplit(['/', ':']).next().unwrap_or("repo").to_string()
+}
+
+/// A frameless icon-and-text button that only shows a background on hover.
+fn ghost_link(ui: &mut egui::Ui, pal: &Palette, icon: Icon, text: &str) -> egui::Response {
+    let b = egui::Button::image_and_text(icons::image(ui.ctx(), icon, 16.0, pal.text2()), RichText::new(text).size(14.0).color(pal.text))
+        .frame_when_inactive(false)
+        .corner_radius(CornerRadius::same(8))
+        .min_size(vec2(0.0, 38.0));
+    ui.add(b)
+}
+
+/// The recent repositories as one bordered list split by hairlines: name and path, the
+/// branch checked out and when HEAD last moved. Returns the path clicked.
+fn recent_list(ui: &mut egui::Ui, pal: &Palette, recent: &[String], glances: &std::collections::HashMap<String, (Option<String>, Option<i64>)>) -> Option<String> {
+    let mut chosen = None;
+    let row_h = 54.0;
+    let width = ui.available_width();
+    let (outer, _) = ui.allocate_exact_size(vec2(width, row_h * recent.len() as f32), Sense::hover());
+    let n = recent.len();
+    for (i, r) in recent.iter().enumerate() {
+        let row = Rect::from_min_size(pos2(outer.left(), outer.top() + i as f32 * row_h), vec2(width, row_h));
+        let resp = ui.interact(row, ui.scope_id().with(("recent", i)), Sense::click());
+        let p = ui.painter();
+        if resp.hovered() {
+            // Rounded only where the row touches the list's corners.
+            let top = if i == 0 { 10 } else { 0 };
+            let bottom = if i + 1 == n { 10 } else { 0 };
+            p.rect_filled(row, CornerRadius { nw: top, ne: top, sw: bottom, se: bottom }, pal.hover);
+        }
+        if i > 0 {
+            p.hline(row.x_range(), row.top(), Stroke::new(1.0, pal.border));
+        }
+        icons::paint(p, Rect::from_center_size(pos2(row.left() + 26.0, row.center().y), vec2(18.0, 18.0)), Icon::Folder, pal.text2());
+        let name = std::path::Path::new(r).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| r.clone());
+        let (branch, moved) = glances.get(r).cloned().unwrap_or_default();
+        // Right side first, so the name and path know how much room is left.
+        let mut right = row.right() - 18.0;
+        if let Some(t) = moved {
+            let g = p.layout_no_wrap(crate::util::rel_time(t), egui::FontId::proportional(12.5), pal.muted);
+            right -= g.size().x;
+            p.galley(pos2(right, row.center().y - g.size().y / 2.0), g, pal.muted);
+            right -= 24.0;
+        }
+        if let Some(b) = branch {
+            let g = p.layout_no_wrap(b, egui::FontId::proportional(12.0), pal.text2());
+            let pill = Rect::from_min_max(pos2(right - g.size().x - 34.0, row.center().y - 12.0), pos2(right, row.center().y + 12.0));
+            p.rect(pill, CornerRadius::same(6), pal.panel, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+            icons::paint(p, Rect::from_center_size(pos2(pill.left() + 15.0, pill.center().y), vec2(13.0, 13.0)), Icon::Branch, pal.text2());
+            p.galley(pos2(pill.left() + 26.0, pill.center().y - g.size().y / 2.0), g, pal.text2());
+            right = pill.left() - 16.0;
+        }
+        let text_left = row.left() + 50.0;
+        let room = (right - text_left).max(40.0);
+        for (text, size, color, dy) in [(name, 14.0, pal.text, -9.0), (r.clone(), 12.0, pal.muted, 10.0)] {
+            let mut job = egui::text::LayoutJob::simple_singleline(text, egui::FontId::proportional(size), color);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+            let g = p.layout_job(job);
+            p.galley(pos2(text_left, row.center().y + dy - g.size().y / 2.0), g, color);
+        }
+        if resp.on_hover_text("Open this repository").clicked() {
+            chosen = Some(r.clone());
+        }
+    }
+    ui.painter().rect_stroke(outer, CornerRadius::same(10), Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+    chosen
 }
 
 /// Height of the title bar (Vemark: 40) and of the tabs standing on its bottom edge (32).
 const TITLE_H: f32 = 40.0;
 const TAB_H: f32 = 32.0;
+/// A tab's width besides its name: padding, folder icon, gap, close cross.
+const TAB_CHROME_W: f32 = 12.0 + 16.0 + 8.0 + 8.0 + 20.0 + 6.0;
+/// The narrowest a tab gets when many are open: just its folder icon.
+const MIN_TAB_W: f32 = 30.0;
+/// The "+" button after the tabs.
+const PLUS_W: f32 = 34.0;
+
+/// Widths for items wanting `natural` widths in `room`: the widest are cut first, down to
+/// a shared cap, so short names keep their full width as long as possible. Never below
+/// `min`, even if the row then overflows.
+pub(crate) fn fit_widths(natural: &[f32], room: f32, min: f32) -> Vec<f32> {
+    if natural.iter().sum::<f32>() <= room {
+        return natural.to_vec();
+    }
+    let mut sorted = natural.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    // Find the cap: the items below it keep their width, the rest share what is left.
+    let mut left = room;
+    let mut cap = min;
+    for (k, &w) in sorted.iter().enumerate() {
+        let share = left / (sorted.len() - k) as f32;
+        if w > share {
+            cap = share;
+            break;
+        }
+        left -= w;
+    }
+    natural.iter().map(|&w| w.min(cap).max(min)).collect()
+}
 
 /// One labelled ribbon group: its controls on a row, the name centred under them, and a
 /// hairline on its right that separates it from the next group.

@@ -134,13 +134,13 @@ hooks, config and SSH keys behave exactly as they do in a terminal.
   fonts on the same layout. Settings also cover the
   interface color, UI and code fonts (including a custom font file), text size, and branch colors
   (theme, gradient, rainbow, random, a single color or the interface color).
-  A halftone background sits behind the home screen's tiles: dots, circles, squares, diamonds, lines, crosses, plus signs
-  or triangles, shaded by a horizontal, vertical, diagonal or radial gradient or by noise, with adjustable
-  strength and cell size. It can be turned off, or picked at random at each launch (the default).
 - **Author pictures** from GitHub (for `users.noreply.github.com` addresses) or Gravatar, with initials as
   a fallback. This sends a hash of each author e-mail to those services, so it can be turned off in the settings.
-- **Non-blocking UI**: git runs on a worker thread and network operations on their own threads,
-  so the window never freezes.
+- **Never frozen, never half-done**: git runs on a worker thread and network operations on their own
+  threads, so the window keeps drawing. While a change runs (a commit, a pull, a clone, opening a
+  repository), the window under the title bar fades into a blur and ignores input, with the operation's
+  name and, for clones, fetches, pulls and pushes, a bar following git's progress. A long one can be
+  left running in the background ("Keep working meanwhile").
 
 A read-only sample project is built in, so the first screen shows a realistic graph before you open anything.
 
@@ -184,20 +184,21 @@ In screenshot mode, environment variables open other screens of the sample proje
 | Variable | Shows |
 | --- | --- |
 | `VEGIT_THEME=Dracula` | A theme preset (`System`, `Light`, `Dark`, `Midnight`, `Dracula`, `Monokai`, `Nord`, `Dusk`, `Paper`, `SolarizedLight`) |
-| `VEGIT_PATTERN=Ring`, `VEGIT_GRADIENT=Radial` | A background pattern and its gradient (names as in `src/backdrop.rs`) |
 | `VEGIT_PREVIEW_HOME=1` | The welcome page |
+| `VEGIT_PREVIEW_TABS=12` | That many tabs, to see them narrow in the title bar |
+| `VEGIT_PREVIEW_LOADING=0.45` | The loading overlay with its bar at 45 % (any non-number: no bar) |
 | `VEGIT_TREE=1` | File lists as a folder tree |
 | `VEGIT_PREVIEW_DIFF=panel.rs`, `VEGIT_DIFF_MODE=split` | The diff of an unstaged file, in `hunk`, `inline` or `split` mode |
 | `VEGIT_PREVIEW_COMMIT=1`, `VEGIT_PREVIEW_HISTORY=1` | A commit's details, a file's history |
 | `VEGIT_PREVIEW_PR=1` | The Create Pull Request dialog |
 | `VEGIT_PREVIEW_CONFLICT=1` | A merge stopped on a conflicted file |
-| `VEGIT_PREVIEW_SETTINGS=1`, `VEGIT_PREVIEW_ACCESS=1` | The settings or the access dialog |
+| `VEGIT_PREVIEW_SETTINGS=1` (or `graph`, `identity`), `VEGIT_PREVIEW_ACCESS=1` | The settings, on one of its pages, or the access dialog |
 | `VEGIT_PREVIEW_QUICK=remote` | `remote`, `push`, `unmerged`: Add remote, Push…, delete an unmerged branch; `identity`: « Who are you? »; `rebase`: the banner with « Skip this commit »; `toast`: a toast with Undo; `undo`: named Undo / Redo; `picked`: three picked commits; `drop`: the menu after a drag and drop; `history`: Edit history; `conflict`: conflict cards; `worktree`: Open in a separate folder; `lfs`: Set up LFS for Unity; `compare`: two branches compared; `bisect`: the bisect banner; `options`: commit options; `prview`: the pull request view |
 
 For example (in a POSIX shell):
 
 ```bash
-VEGIT_PREVIEW_HOME=1 VEGIT_THEME=Nord VEGIT_PATTERN=Line VEGIT_GRADIENT=Vertical cargo run --release -- --screenshot home.png
+VEGIT_PREVIEW_HOME=1 VEGIT_THEME=Nord cargo run --release -- --screenshot home.png
 ```
 
 Keyboard shortcuts: `F5` refreshes, `Ctrl+Enter` commits, `Esc` closes the open diff or dialog.
@@ -237,7 +238,6 @@ cargo test -- --ignored
 | `src/forge.rs` | Pull requests on GitHub, GitLab, Bitbucket and Azure DevOps |
 | `src/access.rs` | Credentials and SSH keys for private repositories |
 | `src/theme.rs` | Color palettes (Vemark light and dark, extra presets mapped onto them) and fonts |
-| `src/backdrop.rs` | Halftone background patterns and gradients |
 | `src/ui*.rs` | Window, sidebar, graph and detail panels |
 | `src/demo.rs` | Built-in sample repository |
 | `src/icons.rs` | Draws the SVG icons, tinted with the theme colour |

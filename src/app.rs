@@ -7,7 +7,7 @@
 //! Network operations (fetch, pull, push, clone) get their own threads so local work
 //! is never stuck behind a slow server.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -85,15 +85,6 @@ pub struct Settings {
     pub compact_graph: bool,
     /// Working-changes lists grouped by kind of change instead of by name.
     pub sort_by_status: bool,
-    /// Halftone graphic behind the tiles ("Random" picks one at each launch). New field
-    /// names on purpose: older saved values of another type are simply ignored.
-    pub bg_graphic: crate::backdrop::Graphic,
-    /// How the halftone samples its sizes.
-    pub bg_gradient: crate::backdrop::Gradient,
-    /// How visible the pattern is, 0..1.
-    pub bg_strength: f32,
-    /// Size of one halftone cell, in points.
-    pub bg_cell: f32,
 }
 
 impl Default for Settings {
@@ -119,10 +110,6 @@ impl Default for Settings {
             columns_visible: [true; 6],
             compact_graph: false,
             sort_by_status: false,
-            bg_graphic: crate::backdrop::Graphic::Random,
-            bg_gradient: crate::backdrop::Gradient::Diagonal,
-            bg_strength: 0.5,
-            bg_cell: 16.0,
         }
     }
 }
@@ -808,16 +795,26 @@ enum JobDone {
 }
 
 pub struct HomeForm {
-    pub open_path: String,
     pub clone_url: String,
     pub clone_dest: String,
-    pub init_path: String,
     // Clone options (under "More options").
     pub clone_branch: String,
     pub clone_recent: bool,
     pub clone_submodules: bool,
     /// Branches of the URL, once listed.
     pub heads: Option<Result<Vec<String>, String>>,
+    /// Branch and last activity of each recent repository, read once per visit of the
+    /// home screen (see [`git::head_glance`]).
+    pub glances: HashMap<String, (Option<String>, Option<i64>)>,
+}
+
+/// An operation running on its own thread (network, clone, new folder…).
+pub struct Busy {
+    pub label: String,
+    /// Locks the window under the loading overlay until it ends. Background reads (the
+    /// pull request list) leave it usable and only spin in the title bar.
+    pub blocks: bool,
+    pub progress: git::ProgressSink,
 }
 
 pub struct ScreenshotJob {
@@ -838,10 +835,14 @@ pub struct VegitApp {
     pub toasts: Vec<Toast>,
     pub dialog: Option<Dialog>,
     pub home: HomeForm,
-    /// Labels of running network operations.
-    pub busy: Vec<String>,
-    /// Tasks sent to the worker and not answered yet.
-    pub pending: usize,
+    /// Operations running on their own threads (network, clone, new folder…).
+    pub busy: Vec<Busy>,
+    /// Tasks sent to the worker and not answered yet, oldest first (the worker answers in
+    /// order). Each holds what the loading overlay says while it runs, or `None` for a
+    /// quick read that must not cover the window.
+    pub inflight: VecDeque<Option<String>>,
+    /// The loading overlay's own state (delay, blurred picture, fade).
+    pub overlay: crate::overlay::Overlay,
     worker: Sender<Task>,
     jobs_tx: Sender<JobDone>,
     jobs_rx: Receiver<JobDone>,
@@ -850,9 +851,6 @@ pub struct VegitApp {
     applied_theme: Option<Appearance>,
     /// Windows' dark mode as last read, so the "System" theme follows it while running.
     system_dark: bool,
-    /// The pattern actually drawn: the setting, or this launch's random pick.
-    /// This launch's random graphic, gradient and noise seed, used while the setting is "Random".
-    pub backdrop_pick: (crate::backdrop::Graphic, crate::backdrop::Gradient, u64),
     next_token: u64,
     /// Last id given to an Undo entry.
     next_undo_id: u64,
@@ -890,17 +888,17 @@ impl VegitApp {
             toasts: Vec::new(),
             dialog: None,
             home: HomeForm {
-                open_path: String::new(),
                 clone_url: String::new(),
                 clone_dest: dirs_home().join("Projects").display().to_string(),
-                init_path: String::new(),
                 clone_branch: String::new(),
                 clone_recent: false,
                 clone_submodules: true,
                 heads: None,
+                glances: HashMap::new(),
             },
             busy: Vec::new(),
-            pending: 0,
+            inflight: VecDeque::new(),
+            overlay: Default::default(),
             worker,
             jobs_tx: tx,
             jobs_rx: rx,
@@ -913,7 +911,6 @@ impl VegitApp {
             }),
             applied_theme: None,
             system_dark: false,
-            backdrop_pick: crate::backdrop::launch_pick(),
             next_token: 0,
             next_undo_id: 0,
             drop_menu: None,
@@ -954,8 +951,9 @@ impl VegitApp {
             if std::env::var_os("VEGIT_FOLD_STAGED").is_some() {
                 app.tabs[0].folded[1] = true;
             }
-            if std::env::var_os("VEGIT_PREVIEW_SETTINGS").is_some() {
+            if let Some(page) = std::env::var_os("VEGIT_PREVIEW_SETTINGS") {
                 app.actions.push(Action::Dialog(Dialog::Settings));
+                crate::ui::preview_settings_page(&cc.egui_ctx, &page.to_string_lossy());
             }
             if std::env::var_os("VEGIT_PREVIEW_COMMIT").is_some() {
                 if let Some(c) = app.tabs[0].snap.commits.get(1).map(|c| c.sha.clone()) {
@@ -966,15 +964,19 @@ impl VegitApp {
                 app.show_home = true;
                 app.settings.recent = vec!["F:/Repos/osu".into(), "F:/UnityProjects/IncrementalTribute".into()];
             }
-            if let Ok(name) = std::env::var("VEGIT_PATTERN") {
-                if let Some(p) = crate::backdrop::Graphic::KINDS.iter().find(|p| format!("{p:?}").eq_ignore_ascii_case(&name)) {
-                    app.settings.bg_graphic = *p;
+            if let Ok(n) = std::env::var("VEGIT_PREVIEW_TABS") {
+                // Copies of the sample under long names, to see the title bar narrow its tabs.
+                for i in 1..n.parse::<usize>().unwrap_or(8) {
+                    let mut tab = RepoTab::new(None);
+                    tab.set_snapshot(demo::snapshot(), graph::layout_for(&app.tabs[0].snap.commits, app.tabs[0].snap.head_sha.as_deref()));
+                    tab.name = format!("unity-project-number-{i}");
+                    app.tabs.push(tab);
                 }
             }
-            if let Ok(name) = std::env::var("VEGIT_GRADIENT") {
-                if let Some(g) = crate::backdrop::Gradient::ALL.iter().find(|g| format!("{g:?}").eq_ignore_ascii_case(&name)) {
-                    app.settings.bg_gradient = *g;
-                }
+            if let Ok(f) = std::env::var("VEGIT_PREVIEW_LOADING") {
+                // A clone halfway through its download, under the loading overlay.
+                let progress = app.start_busy("Clone", true);
+                *progress.lock().unwrap_or_else(|e| e.into_inner()) = f.parse::<f32>().ok().map(|fraction| git::Progress { phase: "Receiving objects".into(), fraction });
             }
             if let Ok(w) = std::env::var("VEGIT_REFS_WIDTH") {
                 app.settings.columns[0] = w.parse().unwrap_or(150.0);
@@ -1131,24 +1133,6 @@ impl VegitApp {
 
     /// Re-applies fonts and colours when an appearance setting changed, and keeps the
     /// global switches (graph pinning, avatars) in step with the settings.
-    /// The background as it should be drawn now, with "Random" resolved.
-    pub fn backdrop_look(&self) -> crate::backdrop::Look {
-        use crate::backdrop::{Graphic, Look};
-        let s = &self.settings;
-        let (graphic, gradient) = if s.bg_graphic == Graphic::Random { (self.backdrop_pick.0, self.backdrop_pick.1) } else { (s.bg_graphic, s.bg_gradient) };
-        Look { graphic, gradient, strength: s.bg_strength, cell: s.bg_cell, seed: self.backdrop_pick.2 }
-    }
-
-    pub fn shuffle_backdrop(&mut self) {
-        let old = self.backdrop_pick;
-        for _ in 0..8 {
-            self.backdrop_pick = crate::backdrop::launch_pick();
-            if (self.backdrop_pick.0, self.backdrop_pick.1) != (old.0, old.1) {
-                break;
-            }
-        }
-    }
-
     pub fn ensure_theme(&mut self, ctx: &egui::Context) {
         self.system_dark = ctx.system_theme() == Some(egui::Theme::Dark);
         let a = self.settings.appearance(self.system_dark);
@@ -1181,9 +1165,52 @@ impl VegitApp {
     }
 
     fn send(&mut self, task: Task) {
+        let blocks = self.blocking_label(&task);
         if self.worker.send(task).is_ok() {
-            self.pending += 1;
+            self.inflight.push_back(blocks);
         }
+    }
+
+    /// What the loading overlay says while `task` runs, or `None` for the reads (diffs,
+    /// details, file history) that happen while the user browses and must never lock it.
+    fn blocking_label(&self, task: &Task) -> Option<String> {
+        match task {
+            Task::Run { label, .. } | Task::Steps { label, .. } => Some(label.clone()),
+            Task::Rewrite { what, .. } => Some(what.clone()),
+            Task::Reload { repo } => match self.tabs.iter().find(|t| t.path.as_deref() == Some(repo.as_path())) {
+                Some(t) if t.loading => Some(format!("Opening {}", t.name)),
+                // The reload queued right after a change belongs to it: the window unlocks
+                // once it shows the result, not on the stale state in between.
+                _ => self.inflight.back().cloned().flatten(),
+            },
+            _ => None,
+        }
+    }
+
+    /// Registers an operation running on its own thread. The returned sink receives git's
+    /// progress (see [`git::with_progress`]); `blocks` covers the window until [`Self::end_busy`].
+    pub(crate) fn start_busy(&mut self, label: impl Into<String>, blocks: bool) -> git::ProgressSink {
+        let progress = git::ProgressSink::default();
+        self.busy.push(Busy { label: label.into(), blocks, progress: progress.clone() });
+        progress
+    }
+
+    pub(crate) fn end_busy(&mut self, label: &str) {
+        self.busy.retain(|b| b.label != label);
+    }
+
+    /// The operation the loading overlay shows now, with git's progress when it reports one.
+    pub fn blocking(&self) -> Option<(String, Option<git::Progress>)> {
+        if let Some(b) = self.busy.iter().find(|b| b.blocks) {
+            return Some((b.label.clone(), b.progress.lock().ok().and_then(|p| p.clone())));
+        }
+        self.inflight.iter().flatten().next().map(|label| (label.clone(), None))
+    }
+
+    /// Something runs that does not lock the window (a diff, a pull request list): the
+    /// title bar shows a small spinner instead.
+    pub fn working_quietly(&self) -> bool {
+        self.busy.iter().any(|b| !b.blocks) || self.inflight.iter().any(Option::is_none)
     }
 
     pub fn open_sample(&mut self) {
@@ -1274,13 +1301,13 @@ impl VegitApp {
     }
 
     fn spawn_network(&mut self, ctx: &egui::Context, dir: PathBuf, label: String, args: Vec<String>) {
-        self.busy.push(label.clone());
+        let progress = self.start_busy(label.clone(), true);
         let tx = self.jobs_tx.clone();
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
             // A pull moves the local branch: recorded for Undo like local actions.
             let what = (label == "Pull").then(|| safety::describe(&args)).flatten();
-            let (result, entry) = safety::run_recorded(&dir, &[Step::Git(args)], what);
+            let (result, entry) = git::with_progress(&progress, || safety::run_recorded(&dir, &[Step::Git(args)], what));
             let ok_text = Some(format!("{label}: done"));
             let journal = entry.map(|e| (e, Role::New));
             let _ = tx.send(JobDone::Op { tab_path: dir, label, ok_text, result, kind: OpKind::Plain, from_worker: false, journal });
@@ -1294,9 +1321,9 @@ impl VegitApp {
             match done {
                 JobDone::Op { tab_path, label, ok_text, result, kind, from_worker, journal } => {
                     if from_worker {
-                        self.pending = self.pending.saturating_sub(1);
+                        self.inflight.pop_front();
                     } else {
-                        self.busy.retain(|b| b != &label);
+                        self.end_busy(&label);
                     }
                     match result {
                         Ok(_) => {
@@ -1366,7 +1393,7 @@ impl VegitApp {
                     }
                 }
                 JobDone::Snapshot { tab_path, result } => {
-                    self.pending = self.pending.saturating_sub(1);
+                    self.inflight.pop_front();
                     match result {
                         Ok((snap, layout)) => self.apply_snapshot(ctx, &tab_path, snap, layout),
                         Err(e) => {
@@ -1378,7 +1405,7 @@ impl VegitApp {
                     }
                 }
                 JobDone::Diff { tab_path, token, parsed } => {
-                    self.pending = self.pending.saturating_sub(1);
+                    self.inflight.pop_front();
                     if let Some(t) = self.tab_by_path(&tab_path) {
                         if let Some(dv) = t.diff.as_mut().filter(|d| d.token == token) {
                             dv.parsed = Some(parsed);
@@ -1386,7 +1413,7 @@ impl VegitApp {
                     }
                 }
                 JobDone::Images { tab_path, token, pair } => {
-                    self.pending = self.pending.saturating_sub(1);
+                    self.inflight.pop_front();
                     let upload = |side: Option<Result<preview::Side, String>>, name: &str| {
                         side.map(|r| {
                             r.map(|s| ShownImage {
@@ -1406,7 +1433,7 @@ impl VegitApp {
                     }
                 }
                 JobDone::FileLog { tab_path, path, result } => {
-                    self.pending = self.pending.saturating_sub(1);
+                    self.inflight.pop_front();
                     let first = result.as_ref().ok().filter(|v| !v.is_empty()).map(|_| 0usize);
                     if let Some(t) = self.tab_by_path(&tab_path) {
                         if let Some(fv) = t.file_view.as_mut().filter(|f| f.path == path) {
@@ -1422,7 +1449,7 @@ impl VegitApp {
                     }
                 }
                 JobDone::Blame { tab_path, path, result } => {
-                    self.pending = self.pending.saturating_sub(1);
+                    self.inflight.pop_front();
                     if let Some(t) = self.tab_by_path(&tab_path) {
                         if let Some(fv) = t.file_view.as_mut().filter(|f| f.path == path) {
                             fv.blame = Some(result);
@@ -1430,7 +1457,7 @@ impl VegitApp {
                     }
                 }
                 JobDone::Detail { tab_path, detail } => {
-                    self.pending = self.pending.saturating_sub(1);
+                    self.inflight.pop_front();
                     if let Some(t) = self.tab_by_path(&tab_path) {
                         if t.selection == Selection::Commit(detail.sha.clone()) {
                             t.detail = Some(detail);
@@ -1438,7 +1465,7 @@ impl VegitApp {
                     }
                 }
                 JobDone::Prs { tab_path, result } => {
-                    self.busy.retain(|b| b != "Pull requests");
+                    self.end_busy("Pull requests");
                     if let Some(t) = self.tab_by_path(&tab_path) {
                         t.prs = match result {
                             Ok((repo, prs)) => PrState::Ready(repo, prs),
@@ -1447,7 +1474,7 @@ impl VegitApp {
                     }
                 }
                 JobDone::PrCreated { tab_path, result } => {
-                    self.busy.retain(|b| b != "Creating pull request");
+                    self.end_busy("Creating pull request");
                     match result {
                         Ok(url) => {
                             self.toast(ctx, "Pull request created; it is open in your browser.", ToastKind::Success);
@@ -1458,7 +1485,7 @@ impl VegitApp {
                     }
                 }
                 JobDone::Cloned { dest, result } => {
-                    self.busy.retain(|b| b != "Clone");
+                    self.end_busy("Clone");
                     match result {
                         Ok(_) => {
                             self.toast(ctx, "Repository cloned", ToastKind::Success);
@@ -1476,7 +1503,7 @@ impl VegitApp {
                     }
                 }
                 JobDone::History { tab_path, from, result } => {
-                    self.pending = self.pending.saturating_sub(1);
+                    self.inflight.pop_front();
                     match result {
                         Ok((history, pushed, upstream)) => {
                             if let Some(t) = self.tab_by_path(&tab_path) {
@@ -1489,7 +1516,7 @@ impl VegitApp {
                     }
                 }
                 JobDone::Conflict { tab_path, path, result } => {
-                    self.pending = self.pending.saturating_sub(1);
+                    self.inflight.pop_front();
                     let Some(t) = self.tab_by_path(&tab_path) else { continue };
                     match (t.conflict.as_mut().filter(|c| c.path == path), result) {
                         (Some(cv), Ok((segs, names))) => {
@@ -1512,7 +1539,7 @@ impl VegitApp {
                 }
                 JobDone::WorktreeAdded { repo, path, result, open_tab } => self.on_worktree_added(ctx, repo, path, result, open_tab),
                 JobDone::Compare { tab_path, result } => {
-                    self.pending = self.pending.saturating_sub(1);
+                    self.inflight.pop_front();
                     self.on_compare(&tab_path, result);
                 }
                 JobDone::Search { tab_path, query, result } => {
@@ -1561,7 +1588,7 @@ impl VegitApp {
                     self.spawn_prs(ctx, tab_path, false);
                 }
                 JobDone::Maintenance { result } => {
-                    self.busy.retain(|b| b != "Speeding up");
+                    self.end_busy("Speeding up");
                     match result {
                         Ok(t) => self.toast(ctx, t, ToastKind::Success),
                         Err(e) => self.toast(ctx, e, ToastKind::Error),
@@ -1581,14 +1608,14 @@ impl VegitApp {
                     }
                 }
                 JobDone::BranchCheck { tab_path, name, result } => {
-                    self.pending = self.pending.saturating_sub(1);
+                    self.inflight.pop_front();
                     let active = self.tabs.get(self.active).and_then(|t| t.path.clone()) == Some(tab_path);
                     if active {
                         self.on_branch_checked(ctx, name, result);
                     }
                 }
                 JobDone::Poll { tab_path, status, fingerprint } => {
-                    let pending = self.pending;
+                    let pending = self.inflight.len();
                     let Some(t) = self.tab_by_path(&tab_path) else { continue };
                     t.polling = false;
                     let changed_refs = !t.fingerprint.is_empty() && t.fingerprint != fingerprint;
@@ -1606,7 +1633,7 @@ impl VegitApp {
         }
 
         let now = ctx.input(|i| i.time);
-        let idle = self.busy.is_empty() && self.pending == 0;
+        let idle = self.busy.is_empty() && self.inflight.is_empty();
         let tx = self.jobs_tx.clone();
         if let Some(tab) = self.tab() {
             if let Some(path) = tab.path.clone() {
@@ -1975,7 +2002,7 @@ impl VegitApp {
             Action::LoadPullRequests { interactive } => {
                 let Some(p) = self.active_path() else { return };
                 if interactive {
-                    self.busy.push("Pull requests".into());
+                    self.start_busy("Pull requests", false);
                 }
                 if let Some(t) = self.tab() {
                     t.prs = PrState::Loading;
@@ -2042,7 +2069,7 @@ impl VegitApp {
                     return;
                 };
                 let (Some(from), Some(to)) = (form.remotes.get(form.from).cloned(), form.remotes.get(form.to).cloned()) else { return };
-                self.busy.push("Creating pull request".into());
+                self.start_busy("Creating pull request", true);
                 let tx = self.jobs_tx.clone();
                 let ctx2 = ctx.clone();
                 std::thread::spawn(move || {
@@ -2104,13 +2131,13 @@ impl VegitApp {
                     self.toast(ctx, format!("Could not create the folder: {e}"), ToastKind::Error);
                     return;
                 }
-                self.busy.push("Clone".into());
+                let progress = self.start_busy("Clone", true);
                 let tx = self.jobs_tx.clone();
                 let ctx2 = ctx.clone();
                 let args = crate::extras::clone_args(&url, &dest, Some(self.home.clone_branch.trim()), self.home.clone_recent, self.home.clone_submodules);
                 std::thread::spawn(move || {
                     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-                    let result = git::run(&parent, &refs).map_err(|e| e.0);
+                    let result = git::with_progress(&progress, || git::run(&parent, &refs)).map_err(|e| e.0);
                     let _ = tx.send(JobDone::Cloned { dest, result });
                     ctx2.request_repaint();
                 });
@@ -2132,7 +2159,10 @@ impl VegitApp {
                 self.show_home = false;
                 self.reload_active();
             }
-            Action::ShowHome => self.show_home = true,
+            Action::ShowHome => {
+                self.show_home = true;
+                self.home.glances.clear();
+            }
             Action::Refresh => {
                 self.reload_active();
                 if let Some(p) = self.active_path() {
@@ -2173,7 +2203,7 @@ impl VegitApp {
             }
             Action::TestAccess(url) => {
                 let label = format!("Access test for {url}");
-                self.busy.push(label.clone());
+                self.start_busy(label.clone(), true);
                 let tx = self.jobs_tx.clone();
                 let ctx2 = ctx.clone();
                 std::thread::spawn(move || {

@@ -287,7 +287,7 @@ impl VegitApp {
             }
             Action::SpeedUp => {
                 let Some(repo) = self.active_path() else { return self.sample_refusal(ctx) };
-                self.busy.push("Speeding up".into());
+                self.start_busy("Speeding up", true);
                 let tx = self.jobs_tx.clone();
                 let ctx2 = ctx.clone();
                 std::thread::spawn(move || {
@@ -300,7 +300,7 @@ impl VegitApp {
             Action::KeepFast => self.queue_git(ctx, Some("Git will now tidy this repository in the background, every hour".into()), vec!["maintenance".into(), "start".into()], None, OpKind::Plain),
             Action::CheckRepo => {
                 let Some(repo) = self.active_path() else { return self.sample_refusal(ctx) };
-                self.busy.push("Speeding up".into());
+                self.start_busy("Speeding up", true);
                 let tx = self.jobs_tx.clone();
                 let ctx2 = ctx.clone();
                 std::thread::spawn(move || {

@@ -8,7 +8,6 @@
 mod access;
 mod app;
 mod avatars;
-mod backdrop;
 mod conflict;
 mod demo;
 mod diff;
@@ -19,6 +18,7 @@ mod git;
 mod graph;
 mod icons;
 mod lfs;
+mod overlay;
 mod pr;
 mod preview;
 mod rewrite;

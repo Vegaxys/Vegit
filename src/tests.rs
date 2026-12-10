@@ -1267,3 +1267,43 @@ fn system_theme_follows_windows_between_light_and_dark() {
     assert_eq!(ThemeChoice::System.resolve(false), ThemeChoice::Light);
     assert_eq!(ThemeChoice::Nord.resolve(false), ThemeChoice::Nord);
 }
+
+// Title bar: many tabs narrow instead of sliding under the buttons on the right.
+#[test]
+fn tabs_narrow_the_widest_first_and_fit_the_room() {
+    let fit = crate::ui::fit_widths(&[100.0, 300.0, 200.0], 450.0, 30.0);
+    assert_eq!(fit[0], 100.0, "a short tab keeps its width while the long ones can give");
+    assert!((fit.iter().sum::<f32>() - 450.0).abs() < 0.01, "{fit:?} should fill the room exactly");
+    assert_eq!(fit[1], fit[2], "the long tabs share the same cap");
+    assert_eq!(crate::ui::fit_widths(&[100.0, 120.0], 400.0, 30.0), [100.0, 120.0], "room to spare changes nothing");
+    assert!(crate::ui::fit_widths(&[100.0; 20], 300.0, 30.0).iter().all(|&w| w == 30.0), "never below the minimum");
+}
+
+// Loading bar: git's progress lines, with or without the server's prefix.
+#[test]
+fn git_progress_lines_give_their_phase_and_fraction() {
+    let p = git::parse_progress("Receiving objects:  45% (1234/2741), 1.20 MiB | 2.00 MiB/s").unwrap();
+    assert_eq!(p.phase, "Receiving objects");
+    assert!((p.fraction - 0.45).abs() < 1e-6);
+    assert_eq!(git::parse_progress("remote: Counting objects: 100% (12/12), done.").unwrap().phase, "Counting objects");
+    assert!(git::parse_progress("Cloning into 'project'...").is_none());
+    assert!(git::parse_progress("fatal: unable to access 'https://x/': 50% sure").is_none());
+}
+
+/// A real fetch through `with_progress` reports at least one phase and still succeeds.
+#[test]
+fn network_commands_report_progress_when_asked() {
+    let origin = temp_repo("progress-origin");
+    write(&origin, "a.txt", "one\n");
+    g(&origin, &["add", "."]);
+    g(&origin, &["commit", "-q", "-m", "first"]);
+    let dest = std::env::temp_dir().join(format!("vegit-test-progress-clone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dest);
+    let sink = git::ProgressSink::default();
+    let url = format!("file://{}", origin.display().to_string().replace('\\', "/"));
+    let out = git::with_progress(&sink, || git::run(&std::env::temp_dir(), &["clone", "--no-local", &url, &dest.display().to_string()]));
+    assert!(out.is_ok(), "{out:?}");
+    assert!(sink.lock().unwrap().is_some(), "git printed no progress");
+    let _ = std::fs::remove_dir_all(&dest);
+    let _ = std::fs::remove_dir_all(&origin);
+}

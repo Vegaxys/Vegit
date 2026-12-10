@@ -116,17 +116,17 @@ const fn lanes(v: [u32; 8]) -> [Color32; 8] {
 /// Vemark light, token for token (chrome, ribbon, panel, surface, ink…).
 const VEMARK_LIGHT: Palette = Palette {
     dark: false,
-    canvas: hex(0xe9ecf2),
-    ribbon: hex(0xf6f7fa),
-    side: hex(0xfafbfc),
+    canvas: hex(0xe3e7ee),
+    ribbon: hex(0xf2f4f8),
+    side: hex(0xf7f8fb),
     panel: hex(0xffffff),
-    card: hex(0xf3f4f8),
-    row_alt: hex(0xf8f9fb),
-    hover: hex(0xeceef3),
-    selected: hex(0xe8ecff),
-    border: hex(0xe1e4ea),
+    card: hex(0xeef0f5),
+    row_alt: hex(0xf5f6f9),
+    hover: hex(0xe7eaf0),
+    selected: hex(0xe2e7ff),
+    border: hex(0xd6dae3),
     text: hex(0x14171f),
-    muted: hex(0x6a7182),
+    muted: hex(0x5d6476),
     accent: hex(0x3355ff),
     accent_ink: hex(0x2440d6),
     accent_text: Color32::WHITE,
@@ -142,17 +142,17 @@ const VEMARK_LIGHT: Palette = Palette {
 /// Vemark dark. Note `accent_text` flips to near-black: the dark accent is a light blue.
 const VEMARK_DARK: Palette = Palette {
     dark: true,
-    canvas: hex(0x0e1016),
-    ribbon: hex(0x151821),
-    side: hex(0x161922),
-    panel: hex(0x1a1d27),
+    canvas: hex(0x0b0d12),
+    ribbon: hex(0x161922),
+    side: hex(0x191c26),
+    panel: hex(0x1d202b),
     card: hex(0x12141b),
-    row_alt: hex(0x1d2029),
-    hover: hex(0x232733),
-    selected: hex(0x252b4a),
-    border: hex(0x2a2e3b),
+    row_alt: hex(0x21242f),
+    hover: hex(0x292d3a),
+    selected: hex(0x293152),
+    border: hex(0x343948),
     text: hex(0xeceef4),
-    muted: hex(0x8c92a3),
+    muted: hex(0x9aa0b1),
     accent: hex(0x7c93ff),
     accent_ink: hex(0xa3b3ff),
     accent_text: hex(0x0e1016),
@@ -363,10 +363,12 @@ impl Palette {
         let surface = if p.dark { p.panel } else { mix(p.panel, Color32::WHITE, 0.45) };
         p.panel = surface;
         p.ribbon = mix(p.canvas, surface, 0.55);
-        p.side = mix(p.canvas, surface, 0.8);
+        p.side = mix(p.canvas, surface, 0.75);
         p.card = mix(surface, p.canvas, 0.5);
         p.row_alt = mix(surface, p.side, 0.5);
-        p.hover = mix(surface, p.text, 0.07);
+        p.hover = mix(surface, p.text, 0.09);
+        // Hairlines a touch firmer than the presets' own, as on the Vemark themes.
+        p.border = mix(p.border, p.text, 0.08);
         p.selected = mix(surface, p.accent, if p.dark { 0.2 } else { 0.13 });
         p.muted = readable(p.muted, &[surface, p.side, p.ribbon], p.text);
         p.accent_ink = readable(mix(p.accent, p.text, 0.25), &[p.selected, surface], p.text);
@@ -398,7 +400,7 @@ impl Palette {
     /// Second level of the text hierarchy: authors, descriptions, list items.
     /// Titles and messages use `text`, dates/ids/folders use `muted`.
     pub fn text2(&self) -> Color32 {
-        mix(self.text, self.panel, 0.32)
+        mix(self.text, self.panel, 0.27)
     }
 }
 
