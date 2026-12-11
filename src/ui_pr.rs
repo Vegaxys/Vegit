@@ -47,6 +47,10 @@ pub fn main(ui: &mut egui::Ui, tab: &mut RepoTab, pal: &Palette, acts: &mut Vec<
                 if ui.button("Open in the browser").clicked() {
                     acts.push(Action::OpenUrl(d.url.clone()));
                 }
+                // The way into the code review, always in reach.
+                if v.page != 3 && ui.add(accent_button("Review changes", pal)).on_hover_text("Read the diff, comment on lines and approve or request changes").clicked() {
+                    v.page = 3;
+                }
             }
             if v.busy {
                 ui.add(egui::Spinner::new().size(14.0));
@@ -60,7 +64,7 @@ pub fn main(ui: &mut egui::Ui, tab: &mut RepoTab, pal: &Palette, acts: &mut Vec<
             ui.label(RichText::new(e).color(pal.removed));
             return;
         }
-        Some(Ok(d)) => d.clone(),
+        Some(Ok(d)) => std::sync::Arc::clone(d),
     };
     ui.add_space(6.0);
 
@@ -105,12 +109,9 @@ pub fn main(ui: &mut egui::Ui, tab: &mut RepoTab, pal: &Palette, acts: &mut Vec<
 
     // Tabs: Overview / Commits / Checks / Files changed.
     ui.horizontal(|ui| {
-        let tabs = [
-            "Overview".to_string(),
-            format!("Commits  {}", d.commits.len()),
-            format!("Checks  {}", d.checks.len()),
-            format!("Files changed  {}", d.files.len()),
-        ];
+        let threads = d.review_comments.iter().filter(|c| c.reply_to.is_none()).count();
+        let files = if threads > 0 { format!("Files changed  {}  ·  {threads} thread{}", d.files.len(), if threads == 1 { "" } else { "s" }) } else { format!("Files changed  {}", d.files.len()) };
+        let tabs = ["Overview".to_string(), format!("Commits  {}", d.commits.len()), format!("Checks  {}", d.checks.len()), files];
         for (i, t) in tabs.iter().enumerate() {
             if ui.selectable_label(v.page == i, RichText::new(t.as_str()).size(14.0)).clicked() {
                 v.page = i;
@@ -118,6 +119,10 @@ pub fn main(ui: &mut egui::Ui, tab: &mut RepoTab, pal: &Palette, acts: &mut Vec<
         }
     });
     ui.separator();
+    // The review lays out its own file list and scrolling.
+    if v.page == 3 {
+        return crate::ui_pr_review::files_page(ui, v, &d, pal, acts);
+    }
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.set_width(ui.available_width());
         match v.page {
@@ -148,16 +153,6 @@ pub fn main(ui: &mut egui::Ui, tab: &mut RepoTab, pal: &Palette, acts: &mut Vec<
                         ui.label(RichText::new(mark).color(color));
                         ui.label(&c.name);
                         ui.label(RichText::new(&c.state).size(12.0).color(pal.muted));
-                    });
-                }
-            }
-            3 => {
-                for f in &d.files {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("+{}", f.additions)).monospace().color(pal.added));
-                        ui.label(RichText::new(format!("−{}", f.deletions)).monospace().color(pal.removed));
-                        ui.label(RichText::new(&f.path).color(pal.text));
-                        ui.label(RichText::new(&f.status).size(11.5).color(pal.muted));
                     });
                 }
             }
@@ -294,6 +289,20 @@ pub fn side(ui: &mut egui::Ui, tab: &mut RepoTab, pal: &Palette, acts: &mut Vec<
     };
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.set_width(ui.available_width());
+        // Review first: it is what most people open a pull request for.
+        if d.state == "open" {
+            let w = ui.available_width();
+            let full = |b: egui::Button<'static>| b.min_size(egui::vec2(w, 32.0));
+            if ui.add(full(accent_button("Review code and suggest changes", pal))).clicked() {
+                v.page = 3;
+            }
+            let pending = v.pending.len();
+            let submit = if pending == 0 { "Submit a review".to_string() } else { format!("Submit a review  ({pending} pending)") };
+            if ui.add(full(egui::Button::new(submit).stroke(Stroke::new(1.0, pal.added)).corner_radius(CornerRadius::same(8)))).clicked() {
+                v.page = 3;
+                v.review_open = true;
+            }
+        }
         let heading = |ui: &mut egui::Ui, t: &str| {
             ui.add_space(8.0);
             ui.label(RichText::new(t).strong().color(pal.text2()));

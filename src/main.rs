@@ -33,6 +33,7 @@ mod ui_detail;
 mod ui_extra;
 mod ui_graph;
 mod ui_pr;
+mod ui_pr_review;
 mod ui_quick;
 mod ui_side;
 mod util;

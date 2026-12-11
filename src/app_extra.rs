@@ -354,7 +354,7 @@ impl VegitApp {
                 let ctx2 = ctx.clone();
                 std::thread::spawn(move || {
                     let result = crate::pr::edit(&repo, number, &e);
-                    let _ = tx.send(JobDone::PrEdited { tab_path: repo, text: e.done_text(), result });
+                    let _ = tx.send(JobDone::PrEdited { tab_path: repo, edit: e, result });
                     ctx2.request_repaint();
                 });
             }

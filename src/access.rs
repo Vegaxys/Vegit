@@ -69,6 +69,31 @@ pub fn credential_fill(host: &str, interactive: bool) -> Option<(String, String)
     Some((field("username=").unwrap_or_default(), password))
 }
 
+/// The sign-in used for a hosting service's web API (pull requests): git's credential
+/// helper first, then, on GitHub, the token of the GitHub CLI (`gh auth login`).
+///
+/// An SSH key never works here: it only opens the git transport (fetch, push), while the
+/// API wants a token. People who push over SSH often have no HTTPS sign-in saved but are
+/// signed in to `gh`, which is why it is the fallback.
+pub fn api_credential(host: &str, interactive: bool) -> Option<(String, String)> {
+    credential_fill(host, interactive).or_else(|| host.contains("github").then(|| gh_token(host)).flatten())
+}
+
+/// The token of the GitHub CLI for `host`, if it is installed and signed in.
+fn gh_token(host: &str) -> Option<(String, String)> {
+    let mut cmd = Command::new("gh");
+    cmd.args(["auth", "token", "--hostname", host]).current_dir(dirs_home()).env("GH_PROMPT_DISABLED", "1");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().ok().filter(|o| o.status.success())?;
+    let token = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    // The user name only matters for Basic auth, which GitHub doesn't use here.
+    (!token.is_empty()).then(|| (String::new(), token))
+}
+
 /// The configured credential helper, if any (e.g. `manager`).
 pub fn credential_helper() -> Option<String> {
     git::run(&dirs_home(), &["config", "--get", "credential.helper"])
