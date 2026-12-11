@@ -1499,6 +1499,12 @@ fn access_dialog(ui: &mut egui::Ui, form: &mut AccessForm, pal: &Palette, acts: 
     card(pal).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new("2 · Or use an SSH key (git@… addresses)").strong());
+        // The most common surprise: the key pushes fine, yet the pull request list says 404.
+        ui.label(
+            RichText::new("A key only covers fetch, pull and push. Pull requests go through the site's web API, which needs the token of step 1 (or the GitHub CLI: gh auth login).")
+                .size(11.5)
+                .color(pal.warn),
+        );
         match &form.ssh_key {
             Some((name, key)) => {
                 let shown = if key.len() > 64 { format!("{}…{}", &key[..40], &key[key.len() - 18..]) } else { key.clone() };

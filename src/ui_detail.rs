@@ -829,7 +829,7 @@ fn commit(ui: &mut egui::Ui, tab: &mut RepoTab, sha: &str, pal: &Palette, tree: 
     });
 }
 
-const DIFF_ROW_H: f32 = 21.0;
+pub(crate) const DIFF_ROW_H: f32 = 21.0;
 
 /// Full diff of one file, replacing the graph in the middle of the window. A toolbar
 /// switches between hunk, inline and split views, jumps between changes and opens the
@@ -1063,7 +1063,7 @@ pub fn diff_view(ui: &mut egui::Ui, tab: &mut RepoTab, pal: &Palette, mode: Diff
 
 /// One side of the split view: line number and text, red on the left for removed lines,
 /// green on the right for added ones, an empty hatch where the other side has no line.
-fn split_cell(ui: &egui::Ui, r: Rect, line: Option<&crate::diff::DiffLine>, left: bool, pal: &Palette) {
+pub(crate) fn split_cell(ui: &egui::Ui, r: Rect, line: Option<&crate::diff::DiffLine>, left: bool, pal: &Palette) {
     let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
     let font = FontId::monospace(12.5);
     let Some(l) = line else {
@@ -1341,7 +1341,7 @@ fn hunk_header(ui: &mut egui::Ui, rect: Rect, parsed: &ParsedDiff, hi: usize, so
     }
 }
 
-fn diff_line(p: &egui::Painter, rect: Rect, l: &crate::diff::DiffLine, pal: &Palette) {
+pub(crate) fn diff_line(p: &egui::Painter, rect: Rect, l: &crate::diff::DiffLine, pal: &Palette) {
     let font = FontId::monospace(12.5);
     let (bg, sign, sign_color) = match l.kind {
         LineKind::Added => (Some(pal.added_bg), "+", pal.added),

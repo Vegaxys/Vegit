@@ -213,3 +213,61 @@ pub fn pull_requests() -> crate::app::PrState {
         ],
     )
 }
+
+/// The files of the sample pull request #42, with their patches as GitHub sends them.
+pub fn pr_files() -> Vec<crate::pr::PrFile> {
+    use crate::diff::ParsedDiff;
+    let file = |path: &str, status: &str, patch: &str| {
+        let diff = ParsedDiff::parse(patch);
+        crate::pr::PrFile { path: path.into(), previous_path: String::new(), additions: diff.added as u64, deletions: diff.removed as u64, status: status.into(), diff: Some(diff), patch: patch.into() }
+    };
+    vec![
+        file(
+            "src/login/form.rs",
+            "modified",
+            "@@ -8,11 +8,16 @@ pub struct LoginForm {\n     password: String,\n }\n \n impl LoginForm {\n-    pub fn new() -> Self {\n-        Self { email: String::new(), password: String::new() }\n+    /// Starts with the e-mail typed last time, if any.\n+    pub fn new(settings: &Settings) -> Self {\n+        let email = settings.last_email.clone().unwrap_or_default();\n+        Self { email, password: String::new() }\n     }\n \n     pub fn submit(&mut self, session: &mut Session) -> Result<(), LoginError> {\n+        session.settings.last_email = Some(self.email.clone());\n+        session.settings.save()?;\n         session.sign_in(&self.email, &self.password)\n     }\n }\n",
+        ),
+        file(
+            "src/settings.rs",
+            "modified",
+            "@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};\n pub struct Settings {\n     pub theme: Theme,\n     pub language: String,\n+    /// The e-mail of the last sign-in, cleared on sign-out.\n+    pub last_email: Option<String>,\n }\n \n impl Settings {\n",
+        ),
+        file("README.md", "modified", "@@ -1,3 +1,3 @@\n # Sample project\n \n-Sign in with your e-mail.\n+Sign in with your e-mail; the app remembers it for next time.\n"),
+        file("assets/login.png", "added", ""),
+    ]
+    .into_iter()
+    .map(|mut f| {
+        if f.path.ends_with(".png") {
+            f.diff = None; // a binary file: GitHub sends no patch
+        }
+        f
+    })
+    .collect()
+}
+
+/// Review comments on the sample pull request: one thread with a reply.
+pub fn pr_review_comments() -> Vec<crate::pr::ReviewComment> {
+    use crate::pr::{DiffSide, ReviewComment};
+    vec![
+        ReviewComment {
+            id: 1,
+            reply_to: None,
+            path: "src/login/form.rs".into(),
+            line: Some(22),
+            side: DiffSide::Right,
+            author: "alex-martin".into(),
+            body: "Saving on every submit writes the file even when sign-in fails. Save after `sign_in` succeeds?".into(),
+            when: "2026-11-02 05:12:00".into(),
+        },
+        ReviewComment {
+            id: 2,
+            reply_to: Some(1),
+            path: "src/login/form.rs".into(),
+            line: Some(22),
+            side: DiffSide::Right,
+            author: "lee-chen".into(),
+            body: "Good point, moving it.".into(),
+            when: "2026-11-02 05:40:00".into(),
+        },
+    ]
+}

@@ -205,6 +205,7 @@ In screenshot mode, environment variables open other screens of the sample proje
 | `VEGIT_PREVIEW_CONFLICT=1` | A merge stopped on a conflicted file |
 | `VEGIT_PREVIEW_SETTINGS=1` (or `graph`, `identity`), `VEGIT_PREVIEW_ACCESS=1` | The settings, on one of its pages, or the access dialog |
 | `VEGIT_PREVIEW_QUICK=remote` | `remote`, `push`, `unmerged`: Add remote, Push…, delete an unmerged branch; `identity`: « Who are you? »; `rebase`: the banner with « Skip this commit »; `toast`: a toast with Undo; `undo`: named Undo / Redo; `picked`: three picked commits; `drop`: the menu after a drag and drop; `history`: Edit history; `conflict`: conflict cards; `worktree`: Open in a separate folder; `lfs`: Set up LFS for Unity; `compare`: two branches compared; `bisect`: the bisect banner; `options`: commit options; `prview`: the pull request view |
+| `VEGIT_PR_PAGE=3`, `VEGIT_PR_UNIFIED=1`, `VEGIT_PR_COMPOSER=1`, `VEGIT_PR_REVIEW=1` | With `prview`: open a page (3: Files changed, the code review), in one column, with a line comment being written and one pending, and the « Finish your review » box |
 
 For example (in a POSIX shell):
 

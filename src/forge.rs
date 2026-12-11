@@ -119,6 +119,9 @@ fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(20)))
         .http_status_as_error(false)
+        // A renamed or moved repository answers with a redirect on the same API host; without
+        // the token the next request sees a private repository as missing (404).
+        .redirect_auth_headers(ureq::config::RedirectAuthHeaders::SameHost)
         .build()
         .into()
 }
@@ -133,41 +136,40 @@ fn auth_header(forge: Forge, cred: &Option<(String, String)>) -> Option<String> 
 }
 
 fn request(method: &str, url: &str, repo: &RemoteRepo, cred: &Option<(String, String)>, body: Option<Value>) -> Result<Value, String> {
-    let agent = agent();
-    let mut resp = match (method, body) {
-        ("POST", Some(b)) => {
-            let mut req = agent.post(url).header("User-Agent", "Vegit").header("Accept", "application/json");
-            if let Some(h) = auth_header(repo.forge, cred) {
-                req = req.header("Authorization", &h);
-            }
-            req.send_json(b)
-        }
-        _ => {
-            let mut req = agent.get(url).header("User-Agent", "Vegit").header("Accept", "application/json");
-            if let Some(h) = auth_header(repo.forge, cred) {
-                req = req.header("Authorization", &h);
-            }
-            req.call()
-        }
-    }
-    .map_err(|e| format!("Could not reach {}: {e}", repo.forge.name()))?;
-    let status = resp.status().as_u16();
-    let text = resp.body_mut().read_to_string().unwrap_or_default();
-    if status == 401 || status == 403 || (status == 404 && cred.is_none()) {
-        return Err(format!("{} refused access ({status}). Sign in to see this repository's {}s.", repo.forge.name(), repo.forge.noun()));
-    }
-    if !(200..300).contains(&status) {
-        let detail: String = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|v| v.get("message").or_else(|| v.get("error")).map(|m| m.to_string()))
-            .unwrap_or_else(|| text.chars().take(200).collect());
-        return Err(format!("{} answered {status}: {detail}", repo.forge.name()));
-    }
-    serde_json::from_str(&text).map_err(|e| format!("Unexpected answer from {}: {e}", repo.forge.name()))
+    call(method, url, repo, cred, body)
 }
 
-/// Any API call (GET, POST, PATCH, PUT, DELETE), for the pull request view. An empty
-/// answer (204) becomes `null`.
+/// Turns a refusal of the service into a sentence that says what to do.
+///
+/// GitHub and GitLab answer 404, not 401, when a private repository is asked for without a
+/// sign-in (or with one that can't see it), so a bare "404 Not Found" reads like a wrong
+/// address when the real problem is access.
+fn refusal(status: u16, text: &str, repo: &RemoteRepo, cred: &Option<(String, String)>) -> String {
+    let service = repo.forge.name();
+    let detail: String = serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|v| v.get("message").or_else(|| v.get("error")).and_then(|m| m.as_str().map(str::to_string)))
+        .unwrap_or_else(|| text.chars().take(200).collect());
+    match (status, cred) {
+        (401, _) | (403 | 404, None) => format!(
+            "{service} refused access ({status}): Vegit isn't signed in to {}. An SSH key only covers fetch and push; {}s go through {service}'s web API, \
+             which needs a token. Open Access (key button, top right) and sign in with a token, or run `gh auth login`.",
+            repo.host,
+            repo.forge.noun()
+        ),
+        (404, Some((user, _))) => {
+            let who = if user.is_empty() { "the saved sign-in".to_string() } else { format!("the account {user}") };
+            format!(
+                "{service} can't find {} with {who} (404). The repository may have been renamed or moved, or this account can't see it \
+                 (a token without the \"repo\" scope, or one that wasn't given this repository).",
+                repo.path
+            )
+        }
+        _ => format!("{service} answered {status}: {detail}"),
+    }
+}
+
+/// Any API call (GET, POST, PATCH, PUT, DELETE). An empty answer (204) becomes `null`.
 pub(crate) fn call(method: &str, url: &str, repo: &RemoteRepo, cred: &Option<(String, String)>, body: Option<Value>) -> Result<Value, String> {
     let agent = agent();
     let auth = auth_header(repo.forge, cred);
@@ -191,15 +193,8 @@ pub(crate) fn call(method: &str, url: &str, repo: &RemoteRepo, cred: &Option<(St
     let mut resp = sent.map_err(|e| format!("Could not reach {}: {e}", repo.forge.name()))?;
     let status = resp.status().as_u16();
     let text = resp.body_mut().read_to_string().unwrap_or_default();
-    if status == 401 || (status == 404 && cred.is_none()) {
-        return Err(format!("{} refused access ({status}). Sign in (Access window) to work on {}s.", repo.forge.name(), repo.forge.noun()));
-    }
     if !(200..300).contains(&status) {
-        let detail: String = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|v| v.get("message").or_else(|| v.get("error")).and_then(|m| m.as_str().map(str::to_string)))
-            .unwrap_or_else(|| text.chars().take(200).collect());
-        return Err(format!("{} answered {status}: {detail}", repo.forge.name()));
+        return Err(refusal(status, &text, repo, cred));
     }
     if text.trim().is_empty() {
         return Ok(Value::Null);
@@ -240,7 +235,7 @@ fn s(v: &Value, path: &[&str]) -> String {
 /// Open pull requests of the repository behind `dir`.
 pub fn list(dir: &Path, interactive: bool) -> Result<(RemoteRepo, Vec<PullRequest>), String> {
     let repo = repo_of(dir)?;
-    let cred = access::credential_fill(&repo.host, interactive);
+    let cred = access::api_credential(&repo.host, interactive);
     let prs = match repo.forge {
         Forge::GitHub => {
             let api = if repo.host == "github.com" { "https://api.github.com".to_string() } else { format!("https://{}/api/v3", repo.host) };
@@ -383,7 +378,7 @@ pub fn remotes_of(dir: &Path) -> Vec<RemoteRepo> {
 #[allow(clippy::too_many_arguments)]
 pub fn create(from: &RemoteRepo, from_branch: &str, to: &RemoteRepo, to_branch: &str, title: &str, body: &str, draft: bool) -> Result<String, String> {
     let repo = to;
-    let cred = access::credential_fill(&repo.host, true);
+    let cred = access::api_credential(&repo.host, true);
     if cred.is_none() {
         return Err(format!("Sign in to {} first (Access window).", repo.forge.name()));
     }
@@ -490,6 +485,16 @@ mod tests {
     }
 
     #[test]
+    fn a_404_says_whether_the_problem_is_the_sign_in_or_the_repository() {
+        let repo = detect("origin", "git@github.com:acme/secret.git").unwrap();
+        let anonymous = refusal(404, r#"{"message":"Not Found"}"#, &repo, &None);
+        assert!(anonymous.contains("isn't signed in") && anonymous.contains("SSH key"), "{anonymous}");
+        let signed_in = refusal(404, r#"{"message":"Not Found"}"#, &repo, &Some(("lee".into(), "t".into())));
+        assert!(signed_in.contains("acme/secret") && signed_in.contains("lee"), "{signed_in}");
+        assert_eq!(refusal(422, r#"{"message":"Validation Failed"}"#, &repo, &None), "GitHub answered 422: Validation Failed");
+    }
+
+    #[test]
     fn base64_matches_the_standard_alphabet() {
         assert_eq!(base64("user:secret"), "dXNlcjpzZWNyZXQ=");
         assert_eq!(base64(":pat"), "OnBhdA==");
@@ -514,3 +519,4 @@ mod live_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
