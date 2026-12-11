@@ -790,7 +790,7 @@ enum JobDone {
     Maintenance { result: Result<String, String> },
     Grep { sha: String, query: String, result: Result<Vec<(String, u32, String)>, String> },
     PrDetail { tab_path: PathBuf, number: u64, result: Result<crate::pr::PrDetail, String> },
-    PrEdited { tab_path: PathBuf, text: String, result: Result<(), String> },
+    PrEdited { tab_path: PathBuf, edit: crate::pr::PrEdit, result: Result<(), String> },
     Signatures { tab_path: PathBuf, sigs: HashMap<String, (char, String)> },
 }
 
@@ -1068,7 +1068,7 @@ impl VegitApp {
                             author: c.author.clone(),
                             coauthors: vec!["Claude <noreply@anthropic.com>".into()],
                         });
-                        v.detail = Some(Ok(crate::pr::PrDetail {
+                        v.detail = Some(Ok(std::sync::Arc::new(crate::pr::PrDetail {
                             number: 42,
                             title: "Login: remember the last used email".into(),
                             body: "Remembers the e-mail typed last time, so signing in is one field less.\n\n- stored in the settings file\n- cleared on sign-out".into(),
@@ -1088,9 +1088,23 @@ impl VegitApp {
                             commits: commits.collect(),
                             comments: vec![crate::pr::PrComment { author: "alex-martin".into(), body: "Looks good; the setting name could say 'last email'.".into(), when: "2026-11-02 05:10:00".into() }],
                             checks: vec![crate::pr::PrCheck { name: "build".into(), state: "success".into() }, crate::pr::PrCheck { name: "tests".into(), state: "success".into() }],
-                            files: demo::files_for("").iter().map(|f| crate::pr::PrFile { path: f.path.clone(), additions: 40, deletions: 3, status: "modified".into() }).collect(),
+                            files: demo::pr_files(),
+                            review_comments: demo::pr_review_comments(),
+                            head_sha: "0f3c2a1".into(),
                             ..Default::default()
-                        }));
+                        })));
+                        if let Ok(page) = std::env::var("VEGIT_PR_PAGE") {
+                            v.page = page.parse().unwrap_or(0);
+                        }
+                        if std::env::var_os("VEGIT_PR_UNIFIED").is_some() {
+                            v.split = false;
+                        }
+                        if std::env::var_os("VEGIT_PR_COMPOSER").is_some() {
+                            v.composer = Some(crate::pr::LineDraft { path: "src/login/form.rs".into(), line: 14, side: crate::pr::DiffSide::Right, reply_to: None, text: "Could this read the setting once, at start-up?".into() });
+                            v.pending.push(crate::pr::LineDraft { path: "src/settings.rs".into(), line: 9, side: crate::pr::DiffSide::Right, reply_to: None, text: "Name it `last_email`?".into() });
+                            v.review_open = std::env::var_os("VEGIT_PR_REVIEW").is_some();
+                        }
+                        v.viewed.insert("README.md".into());
                         t.pr_view = Some(v);
                     }
                     "options" => {
@@ -1575,17 +1589,35 @@ impl VegitApp {
                 }
                 JobDone::PrDetail { tab_path, number, result } => {
                     if let Some(v) = self.tab_by_path(&tab_path).and_then(|t| t.pr_view.as_mut()).filter(|v| v.number == number) {
-                        v.detail = Some(result);
+                        v.detail = Some(result.map(std::sync::Arc::new));
                         v.busy = false;
                     }
                 }
-                JobDone::PrEdited { tab_path, text, result } => {
+                JobDone::PrEdited { tab_path, edit, result } => {
+                    let ok = result.is_ok();
                     match result {
-                        Ok(()) => self.toast(ctx, text, ToastKind::Success),
+                        Ok(()) => self.toast(ctx, edit.done_text(), ToastKind::Success),
                         Err(e) => self.toast(ctx, e, ToastKind::Error),
                     }
                     if let Some(v) = self.tab_by_path(&tab_path).and_then(|t| t.pr_view.as_mut()) {
                         v.busy = false;
+                        // What was typed is only dropped once GitHub has it: a failed send keeps
+                        // the comment or the review in place to try again.
+                        if ok {
+                            match &edit {
+                                crate::pr::PrEdit::LineComment { draft, .. } => {
+                                    if v.composer.as_ref().is_some_and(|c| c.path == draft.path && c.line == draft.line && c.reply_to == draft.reply_to) {
+                                        v.composer = None;
+                                    }
+                                }
+                                crate::pr::PrEdit::Review { .. } => {
+                                    v.pending.clear();
+                                    v.review_body.clear();
+                                    v.review_open = false;
+                                }
+                                _ => {}
+                            }
+                        }
                     }
                     self.spawn_pr_detail(ctx, tab_path.clone());
                     self.spawn_prs(ctx, tab_path, false);
