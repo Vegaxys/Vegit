@@ -1062,16 +1062,19 @@ impl VegitApp {
                     }
                     "prview" => {
                         let mut v = crate::pr::PrView::new(42);
-                        let commits = t.snap.commits.iter().take(3).map(|c| crate::pr::PrCommit {
+                        // GitHub lists a pull request's commits oldest first.
+                        let commits = t.snap.commits.iter().take(5).rev().map(|c| crate::pr::PrCommit {
                             sha: c.sha.clone(),
                             summary: c.summary.clone(),
                             author: c.author.clone(),
-                            coauthors: vec!["Claude <noreply@anthropic.com>".into()],
+                            coauthors: if c.summary.starts_with("Search") { vec!["Claude <noreply@anthropic.com>".into()] } else { Vec::new() },
+                            when: c.author_time,
+                            merge: c.parents.len() > 1,
                         });
                         v.detail = Some(Ok(std::sync::Arc::new(crate::pr::PrDetail {
                             number: 42,
                             title: "Login: remember the last used email".into(),
-                            body: "Remembers the e-mail typed last time, so signing in is one field less.\n\n- stored in the settings file\n- cleared on sign-out".into(),
+                            body: "Remembers the e-mail typed last time, so signing in is one field less.\n\n- stored in the **settings file**\n- cleared on sign-out (see `Session::end`)\n\n| Step | Before | After |\n| ---: | ---: | ---: |\n| Sign-in fields | 2 | 1 |\n| Median time | 9.4 s | 5.1 s |\n\nTested on [the staging build](https://example.com/staging).".into(),
                             state: "open".into(),
                             author: "lee-chen".into(),
                             source: "feature/login".into(),
@@ -1087,7 +1090,23 @@ impl VegitApp {
                             labels: vec!["login".into(), "4.4.0".into()],
                             commits: commits.collect(),
                             comments: vec![crate::pr::PrComment { author: "alex-martin".into(), body: "Looks good; the setting name could say 'last email'.".into(), when: "2026-11-02 05:10:00".into() }],
-                            checks: vec![crate::pr::PrCheck { name: "build".into(), state: "success".into() }, crate::pr::PrCheck { name: "tests".into(), state: "success".into() }],
+                            checks: {
+                                let check = |name: &str, state: &str, summary: &str, seconds: Option<i64>| crate::pr::PrCheck {
+                                    name: name.into(),
+                                    state: state.into(),
+                                    app: "GitHub Actions".into(),
+                                    summary: summary.into(),
+                                    url: "https://github.com/acme/sample-project/actions".into(),
+                                    seconds,
+                                };
+                                vec![
+                                    check("build (windows-latest)", "success", "Build succeeded", Some(92)),
+                                    check("tests", "failure", "2 of 184 tests failed", Some(185)),
+                                    check("clippy", "in_progress", "", None),
+                                    check("build (macos-latest)", "success", "Build succeeded", Some(131)),
+                                    check("deploy-preview", "skipped", "Only runs on main", None),
+                                ]
+                            },
                             files: demo::pr_files(),
                             review_comments: demo::pr_review_comments(),
                             head_sha: "0f3c2a1".into(),

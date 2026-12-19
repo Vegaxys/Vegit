@@ -22,6 +22,10 @@ pub struct PrCommit {
     pub author: String,
     /// "Name <email>" from the `Co-authored-by:` trailers.
     pub coauthors: Vec<String>,
+    /// Author date, Unix seconds (0 when GitHub sent none).
+    pub when: i64,
+    /// More than one parent: a merge brought into the pull request's branch.
+    pub merge: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -36,6 +40,39 @@ pub struct PrCheck {
     pub name: String,
     /// "success", "failure", "pending", "neutral", "skipped"…
     pub state: String,
+    /// What ran it ("GitHub Actions"), empty for a plain commit status.
+    pub app: String,
+    /// One line on the outcome: the run's output title or the status description.
+    pub summary: String,
+    /// Its page (logs), empty when GitHub gave none.
+    pub url: String,
+    /// How long it ran, once finished.
+    pub seconds: Option<i64>,
+}
+
+/// The four ways a check can stand, in the order the Checks page lists them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CheckOutcome {
+    Failed,
+    Running,
+    Passed,
+    Skipped,
+}
+
+impl PrCheck {
+    pub fn outcome(&self) -> CheckOutcome {
+        match self.state.as_str() {
+            "success" => CheckOutcome::Passed,
+            "failure" | "error" | "timed_out" | "cancelled" | "action_required" | "startup_failure" => CheckOutcome::Failed,
+            "pending" | "queued" | "in_progress" | "waiting" | "requested" => CheckOutcome::Running,
+            _ => CheckOutcome::Skipped,
+        }
+    }
+}
+
+/// GitHub's ISO time ("2026-11-02T03:23:00Z") as Unix seconds.
+fn unix_time(iso: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(iso).ok().map(|t| t.timestamp())
 }
 
 #[derive(Clone, Debug, Default)]
@@ -161,6 +198,15 @@ impl PrDetail {
     /// Line comments on `path` that start a thread (replies are found by [`Self::replies`]).
     pub fn threads<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a ReviewComment> + 'a {
         self.review_comments.iter().filter(move |c| c.path == path && c.reply_to.is_none())
+    }
+
+    /// How many checks are in each outcome: failed, running, passed, skipped.
+    pub fn check_counts(&self) -> [usize; 4] {
+        let mut n = [0; 4];
+        for c in &self.checks {
+            n[c.outcome() as usize] += 1;
+        }
+        n
     }
 
     pub fn replies(&self, id: u64) -> impl Iterator<Item = &ReviewComment> + '_ {
@@ -291,6 +337,8 @@ pub fn detail(dir: &Path, number: u64) -> Result<PrDetail, String> {
                 summary: message.lines().next().unwrap_or_default().to_string(),
                 author: if login.is_empty() { text_at(c, &["commit", "author", "name"]) } else { login },
                 coauthors: coauthors_of(&message),
+                when: unix_time(&text_at(c, &["commit", "author", "date"])).unwrap_or(0),
+                merge: c["parents"].as_array().is_some_and(|p| p.len() > 1),
             }
         })
         .collect();
@@ -335,12 +383,28 @@ pub fn detail(dir: &Path, number: u64) -> Result<PrDetail, String> {
             .iter()
             .map(|r| {
                 let conclusion = text_at(r, &["conclusion"]);
-                PrCheck { name: text_at(r, &["name"]), state: if conclusion.is_empty() { "pending".into() } else { conclusion } }
+                let started = unix_time(&text_at(r, &["started_at"]));
+                let ended = unix_time(&text_at(r, &["completed_at"]));
+                PrCheck {
+                    name: text_at(r, &["name"]),
+                    // Not finished yet: no conclusion, only a status ("queued", "in_progress").
+                    state: if conclusion.is_empty() { text_at(r, &["status"]) } else { conclusion },
+                    app: text_at(r, &["app", "name"]),
+                    summary: text_at(r, &["output", "title"]),
+                    url: text_at(r, &["html_url"]),
+                    seconds: started.zip(ended).map(|(a, b)| (b - a).max(0)),
+                }
             })
             .collect();
     }
     if let Ok(status) = get(format!("/commits/{head}/status")) {
-        d.checks.extend(list(&status["statuses"]).iter().map(|s| PrCheck { name: text_at(s, &["context"]), state: text_at(s, &["state"]) }));
+        d.checks.extend(list(&status["statuses"]).iter().map(|s| PrCheck {
+            name: text_at(s, &["context"]),
+            state: text_at(s, &["state"]),
+            summary: text_at(s, &["description"]),
+            url: text_at(s, &["target_url"]),
+            ..Default::default()
+        }));
     }
     Ok(d)
 }

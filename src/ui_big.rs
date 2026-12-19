@@ -11,7 +11,7 @@ use crate::git::{self, FileChange, RefKind};
 use crate::lfs;
 use crate::rewrite::{self, Change};
 use crate::theme::Palette;
-use crate::util::accent_button;
+use crate::util::{RowBadge, accent_button};
 
 /// Width of the dialogs drawn here.
 pub fn width(dialog: &Dialog) -> Option<f32> {
@@ -764,33 +764,19 @@ pub fn lfs_banner(ui: &mut egui::Ui, tab: &RepoTab, pal: &Palette, acts: &mut Ve
     });
 }
 
-/// LFS and lock badges at the right of a file row (hidden while hovered, where the
-/// Stage button goes).
-pub fn file_badges(ui: &egui::Ui, row: egui::Rect, f: &FileChange, tab: &RepoTab, locks: &HashMap<String, lfs::Lock>, pal: &Palette) {
-    if ui.rect_contains_pointer(row) {
-        return;
-    }
-    let mut x = row.right() - 12.0;
-    let p = ui.painter();
-    let mut badge = |text: String, color: Color32| {
-        let g = p.layout_no_wrap(text, egui::FontId::proportional(10.5), color);
-        let r = egui::Rect::from_min_size(egui::pos2(x - g.size().x - 10.0, row.center().y - 8.0), egui::vec2(g.size().x + 10.0, 16.0));
-        p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, color.gamma_multiply(0.7)), egui::StrokeKind::Inside);
-        p.galley(egui::pos2(r.left() + 5.0, r.center().y - g.size().y / 2.0), g, color);
-        x = r.left() - 4.0;
-    };
+/// LFS and lock badges for a file row, rightmost first (drawn by `util::file_row`).
+pub fn file_badges(f: &FileChange, tab: &RepoTab, locks: &HashMap<String, lfs::Lock>, pal: &Palette) -> Vec<RowBadge> {
+    let mut out = Vec::new();
     if let Some(l) = locks.get(&f.path) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-        if l.mine {
-            badge("Locked by you".into(), pal.accent);
-        } else {
-            badge(format!("Locked by {} {}", l.owner, lfs::since(&l.locked_at, now)), pal.removed);
-        }
+        let text = if l.mine { "Locked by you".to_string() } else { format!("Locked by {} {}", l.owner, lfs::since(&l.locked_at, now)) };
+        out.push(RowBadge { text, color: if l.mine { pal.accent } else { pal.removed } });
     }
     if tab.snap.lfs.tracked.contains(&f.path) {
         let size = tab.path.as_ref().and_then(|r| std::fs::metadata(r.join(&f.path)).ok()).map(|m| lfs::human_size(m.len()));
-        badge(size.map_or("LFS".into(), |s| format!("LFS {s}")), pal.muted);
+        out.push(RowBadge { text: size.map_or("LFS".into(), |s| format!("LFS {s}")), color: pal.text2() });
     }
+    out
 }
 
 /// The locks by path, if they were read.

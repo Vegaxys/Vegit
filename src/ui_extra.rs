@@ -92,7 +92,7 @@ pub fn compare_panel(ui: &mut egui::Ui, tab: &mut RepoTab, pal: &Palette, acts: 
     let source = DiffSource::Commit { sha: cv.to.clone(), parent: Some(cv.from.clone()) };
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         for f in files {
-            let (resp, _) = crate::util::file_row(ui, f, pal, open.as_deref() == Some(f.path.as_str()), None, 0.0);
+            let (resp, _) = crate::util::file_row(ui, f, pal, open.as_deref() == Some(f.path.as_str()), None, 0.0, &[]);
             if resp.clicked() {
                 acts.push(Action::OpenDiff(source.clone(), f.clone()));
             }

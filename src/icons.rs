@@ -53,6 +53,10 @@ pub enum Icon {
     ArrowUp,
     ArrowDown,
     MoreHorizontal,
+    Plus,
+    Edit,
+    ExternalLink,
+    Copy,
 }
 
 macro_rules! svg {
@@ -105,6 +109,10 @@ impl Icon {
             Self::ArrowUp => svg!("icons", "arrow-up"),
             Self::ArrowDown => svg!("icons", "arrow-down"),
             Self::MoreHorizontal => svg!("icons", "more-horizontal"),
+            Self::Plus => svg!("icons", "plus"),
+            Self::Edit => svg!("icons", "edit"),
+            Self::ExternalLink => svg!("icons", "external-link"),
+            Self::Copy => svg!("icons", "copy"),
         }
     }
 }

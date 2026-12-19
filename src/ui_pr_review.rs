@@ -15,7 +15,7 @@ use crate::icons::{self, Icon};
 use crate::pr::{DiffSide, LineDraft, PrDetail, PrEdit, PrFile, PrView, ReviewComment, ReviewVerdict};
 use crate::theme::Palette;
 use crate::ui_detail::{DIFF_ROW_H, diff_line, split_cell};
-use crate::util::{accent_button, avatar, segmented};
+use crate::util::{accent_button, avatar, markdown, segmented};
 
 /// Above this many lines a diff stays folded until asked for, like on GitHub: drawing
 /// thousands of rows for a generated file would slow the whole review down.
@@ -462,7 +462,7 @@ fn below_line(ui: &mut egui::Ui, v: &mut PrView, d: &PrDetail, path: &str, side:
                     }
                 });
             });
-            ui.add(egui::Label::new(RichText::new(&c.text).color(pal.text)).wrap());
+            markdown(ui, &c.text);
         });
     }
     if let Some(i) = edit {
@@ -505,7 +505,7 @@ fn comment_body(ui: &mut egui::Ui, c: &ReviewComment, pal: &Palette) {
         ui.label(RichText::new(&c.author).strong().color(pal.text));
         ui.label(RichText::new(&c.when).size(11.5).color(pal.muted));
     });
-    ui.add(egui::Label::new(RichText::new(&c.body).color(pal.text)).wrap());
+    markdown(ui, &c.body);
 }
 
 /// A GitHub thread: the first comment, its replies, and a reply box or button.

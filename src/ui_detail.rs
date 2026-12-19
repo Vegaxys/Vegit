@@ -393,8 +393,8 @@ fn file_section(ui: &mut egui::Ui, tab: &mut RepoTab, pal: &Palette, tree: bool,
                         (_, FileState::Conflicted) => "Resolved",
                         _ => "Stage",
                     };
-                    let (resp, button) = file_row(ui, f, pal, selected, Some(label), indent(tree, *depth));
-                    crate::ui_big::file_badges(ui, resp.rect, f, tab, &locks, pal);
+                    let badges = crate::ui_big::file_badges(f, tab, &locks, pal);
+                    let (resp, button) = file_row(ui, f, pal, selected, Some(label), indent(tree, *depth), &badges);
                     // The button works on the whole selection when the row is part of it.
                     let group: Vec<FileChange> = if picked_here && tab.picked.len() > 1 && tab.picked.contains(&f.path) {
                         files.iter().filter(|x| tab.picked.contains(&x.path)).cloned().collect()
@@ -771,7 +771,14 @@ fn commit(ui: &mut egui::Ui, tab: &mut RepoTab, sha: &str, pal: &Palette, tree: 
                 let mut lines = detail.message.lines();
                 let title = lines.next().unwrap_or_default();
                 ui.label(RichText::new(title).size(17.0).strong());
-                let body: String = lines.collect::<Vec<_>>().join("\n");
+                // Co-authors show as faces beside the author, so their trailers leave the body
+                // (with the "----" rule GitHub puts above them when squashing).
+                let coauthors = crate::pr::coauthors_of(&detail.message);
+                let mut body: Vec<&str> = lines.filter(|l| crate::pr::coauthors_of(l).is_empty()).collect();
+                while body.last().is_some_and(|l| l.trim().is_empty() || l.trim().chars().all(|ch| ch == '-')) {
+                    body.pop();
+                }
+                let body = body.join("\n");
                 if !body.trim().is_empty() {
                     egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
                         ui.label(RichText::new(body.trim()).color(pal.text));
@@ -779,10 +786,24 @@ fn commit(ui: &mut egui::Ui, tab: &mut RepoTab, sha: &str, pal: &Palette, tree: 
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-                    avatar(ui.painter(), r.center(), 15.0, &c.author, &c.email);
+                    let mut people = vec![(c.author.as_str(), c.email.as_str())];
+                    people.extend(coauthors.iter().map(|s| crate::util::person(s)));
+                    let w = 30.0 + 15.0 * crate::util::STACK_STEP * (people.len().min(4) - 1) as f32 + 4.0;
+                    let (r, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
+                    crate::util::avatar_stack(ui.painter(), pos2(r.left() + 2.0, r.center().y), 15.0, &people, 4, pal.card, pal);
+                    if people.len() > 1 {
+                        let names: Vec<&str> = people.iter().map(|p| p.0).collect();
+                        resp.on_hover_text(names.join("\n"));
+                    }
                     ui.vertical(|ui| {
-                        ui.label(RichText::new(&c.author).strong());
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.label(RichText::new(&c.author).strong());
+                            if let Some((first, rest)) = people[1..].split_first() {
+                                let more = if rest.is_empty() { String::new() } else { format!(" +{}", rest.len()) };
+                                ui.label(RichText::new(format!("with {}{more}", first.0)).color(pal.text2()));
+                            }
+                        });
                         ui.label(RichText::new(abs_time(c.time)).size(11.5).color(pal.muted));
                     });
                 });
@@ -834,7 +855,7 @@ fn commit(ui: &mut egui::Ui, tab: &mut RepoTab, sha: &str, pal: &Palette, tree: 
                 Entry::File { idx, depth } => {
                     let f = &files[*idx];
                     let selected = open.as_ref() == Some(&(source.clone(), f.path.clone()));
-                    let (resp, _) = file_row(ui, f, pal, selected, None, indent(tree, *depth));
+                    let (resp, _) = file_row(ui, f, pal, selected, None, indent(tree, *depth), &[]);
                     if resp.clicked() {
                         acts.push(Action::OpenDiff(source.clone(), f.clone()));
                     }

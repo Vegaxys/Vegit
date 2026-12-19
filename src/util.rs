@@ -10,6 +10,11 @@ use crate::theme::Palette;
 /// Round avatar: the author's profile picture when it is available, otherwise initials
 /// on a colour that stays the same for each e-mail address.
 pub fn avatar(p: &egui::Painter, c: Pos2, r: f32, name: &str, email: &str) {
+    avatar_with(p, c, r, name, email, 2);
+}
+
+/// [`avatar`] with at most `letters` initials (a stack has room for one only).
+fn avatar_with(p: &egui::Painter, c: Pos2, r: f32, name: &str, email: &str, letters: usize) {
     if let Some(tex) = crate::avatars::texture(p.ctx(), email) {
         let rect = egui::Rect::from_center_size(c, vec2(r * 2.0, r * 2.0));
         let uv = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -17,17 +22,59 @@ pub fn avatar(p: &egui::Painter, c: Pos2, r: f32, name: &str, email: &str) {
         p.add(egui::epaint::RectShape::filled(rect, CornerRadius::same(r.round() as u8), Color32::WHITE).with_texture(tex, uv));
         return;
     }
-    let hash = email.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ u32::from(b));
+    // Without an e-mail (GitHub logins, co-author names) the name picks the colour, so
+    // different people still get different discs.
+    let key = if email.is_empty() { name } else { email };
+    let hash = key.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ u32::from(b));
     let hue = (hash % 360) as f32 / 360.0;
     let fill: Color32 = egui::ecolor::Hsva::new(hue, 0.45, 0.78, 1.0).into();
     p.circle_filled(c, r, fill);
     let initials: String = name
         .split_whitespace()
         .filter_map(|w| w.chars().next())
-        .take(2)
+        .take(letters)
         .collect::<String>()
         .to_uppercase();
     p.text(c, Align2::CENTER_CENTER, initials, FontId::proportional(r * 0.95), Color32::from_rgb(0x22, 0x1e, 0x2a));
+}
+
+/// How far apart the faces of [`avatar_stack`] sit, in radii: enough of each shows for
+/// its initials to stay readable.
+pub const STACK_STEP: f32 = 1.6;
+
+/// "Name <email>" split into its name and e-mail; a bare name has no e-mail.
+pub fn person(s: &str) -> (&str, &str) {
+    match s.split_once('<') {
+        Some((name, rest)) => (name.trim(), rest.trim_end().trim_end_matches('>').trim()),
+        None => (s.trim(), ""),
+    }
+}
+
+/// Overlapping avatars, Figma style: each one sits over the one before it, cut out by a
+/// ring of `bg` (the colour under the stack). Past `max` faces the rest fold into a "+N" disc.
+/// `people` are (name, e-mail) pairs; returns the width the stack takes from `left`.
+pub fn avatar_stack(p: &egui::Painter, left: Pos2, r: f32, people: &[(&str, &str)], max: usize, bg: Color32, pal: &Palette) -> f32 {
+    let shown = if people.len() > max { max.saturating_sub(1) } else { people.len() };
+    let extra = people.len() - shown;
+    let slots = shown + usize::from(extra > 0);
+    if slots == 0 {
+        return 0.0;
+    }
+    let step = r * STACK_STEP;
+    let ring = (r * 0.18).max(1.5);
+    let center = |i: usize| pos2(left.x + r + step * i as f32, left.y);
+    let letters = if slots == 1 { 2 } else { 1 };
+    for (i, (name, email)) in people.iter().take(shown).enumerate() {
+        p.circle_filled(center(i), r + ring, bg);
+        avatar_with(p, center(i), r, name, email, letters);
+    }
+    if extra > 0 {
+        let c = center(shown);
+        p.circle_filled(c, r + ring, bg);
+        p.circle_filled(c, r, pal.hover);
+        p.text(c, Align2::CENTER_CENTER, format!("+{extra}"), FontId::proportional(r * 0.85), pal.text2());
+    }
+    2.0 * r + step * (slots - 1) as f32
 }
 
 pub fn rel_time(t: i64) -> String {
@@ -107,10 +154,17 @@ pub fn search_field(ui: &mut egui::Ui, text: &mut String, hint: &str, width: f32
     resp
 }
 
+/// A small outlined tag at the right end of a file row ("LFS 2.4 MB", "Locked by you").
+pub struct RowBadge {
+    pub text: String,
+    pub color: Color32,
+}
+
 /// A clickable file line: change mark, then the path with its folder in a quieter colour
 /// and the file name in full colour. In tree view `indent` shifts it under its folder and
-/// only the name is shown.
-pub fn file_row(ui: &mut egui::Ui, f: &FileChange, pal: &Palette, selected: bool, button: Option<&str>, indent: f32) -> (egui::Response, bool) {
+/// only the name is shown. `badges` sit at the right end; the name is cut with "…" before
+/// them, so the two never overlap. While hovered they make way for the `button` pill.
+pub fn file_row(ui: &mut egui::Ui, f: &FileChange, pal: &Palette, selected: bool, button: Option<&str>, indent: f32, badges: &[RowBadge]) -> (egui::Response, bool) {
     let (full, resp) = ui.allocate_exact_size(vec2(ui.available_width(), FILE_ROW_H), Sense::click());
     let p = ui.painter_at(full);
     let rect = full.with_min_x(full.left() + indent);
@@ -123,18 +177,34 @@ pub fn file_row(ui: &mut egui::Ui, f: &FileChange, pal: &Palette, selected: bool
     }
     status_icon(&p, pos2(rect.left() + 14.0, rect.center().y), f.state, state_color(f.state, pal));
 
+    // Badges first, from the right: they decide how much room the name gets. They stay
+    // laid out while hovered (only hidden) so the name doesn't jump under the pointer.
+    let mut text_right = rect.right() - 8.0;
+    let badge_font = FontId::proportional(10.5);
+    for b in badges {
+        let g = p.layout_no_wrap(b.text.clone(), badge_font.clone(), b.color);
+        let r = egui::Rect::from_min_size(pos2(text_right - g.size().x - 12.0, rect.center().y - 9.0), vec2(g.size().x + 12.0, 18.0));
+        if !hovered {
+            p.rect_filled(r, CornerRadius::same(5), b.color.gamma_multiply(0.12));
+            p.rect_stroke(r, CornerRadius::same(5), egui::Stroke::new(1.0, b.color.gamma_multiply(0.55)), egui::StrokeKind::Inside);
+            p.galley(pos2(r.left() + 6.0, r.center().y - g.size().y / 2.0), g, b.color);
+        }
+        text_right = r.left() - 6.0;
+    }
+
     let (dir, name) = match f.path.rfind('/') {
         Some(i) => (&f.path[..=i], &f.path[i + 1..]),
         None => ("", f.path.as_str()),
     };
     // The file name first, then (in path view) its folder, smaller and quieter.
     let x = rect.left() + 30.0;
-    let name_g = p.layout_no_wrap(name.to_string(), FontId::proportional(13.0), pal.text);
+    let name_g = truncated(ui, name, FontId::proportional(13.0), pal.text, text_right - x);
     let name_w = name_g.size().x;
     p.galley(pos2(x, rect.center().y - name_g.size().y / 2.0), name_g, pal.text);
-    if !dir.is_empty() && indent == 0.0 {
-        let dir_g = p.layout_no_wrap(dir.trim_end_matches('/').to_string(), FontId::proportional(11.5), pal.muted);
-        p.galley(pos2(x + name_w + 8.0, rect.center().y - dir_g.size().y / 2.0 + 1.0), dir_g, pal.muted);
+    let dir_x = x + name_w + 8.0;
+    if !dir.is_empty() && indent == 0.0 && dir_x + 24.0 < text_right {
+        let dir_g = truncated(ui, dir.trim_end_matches('/'), FontId::proportional(11.5), pal.muted, text_right - dir_x);
+        p.galley(pos2(dir_x, rect.center().y - dir_g.size().y / 2.0 + 1.0), dir_g, pal.muted);
     }
 
     let clicked_button = match button {
@@ -143,6 +213,49 @@ pub fn file_row(ui: &mut egui::Ui, f: &FileChange, pal: &Palette, selected: bool
     };
     let resp = resp.on_hover_text(f.old_path.as_ref().map_or(f.path.clone(), |o| format!("{o} → {}", f.path)));
     (resp, clicked_button)
+}
+
+/// `text` on one line, cut with "…" at `max_w`.
+pub fn truncated(ui: &egui::Ui, text: &str, font: FontId, color: Color32, max_w: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_w.max(12.0));
+    ui.painter().layout_job(job)
+}
+
+thread_local! {
+    /// Parsed markdown and its laid-out pieces; egui draws on one thread, so one cache does.
+    static MARKDOWN_CACHE: std::cell::RefCell<egui_commonmark::CommonMarkCache> = std::cell::RefCell::new(egui_commonmark::CommonMarkCache::default());
+}
+
+/// GitHub-flavoured markdown (headings, lists, tables, code, links) drawn as rich text.
+/// Descriptions and comments come from GitHub in markdown; shown raw, a table is just pipes.
+pub fn markdown(ui: &mut egui::Ui, text: &str) {
+    MARKDOWN_CACHE.with_borrow_mut(|cache| {
+        egui_commonmark::CommonMarkViewer::new().show(ui, cache, text);
+    });
+}
+
+/// A square button with an outlined icon, as tall as a text field (28 px): the edit pencils,
+/// the "+" next to a login field. A glyph in `small_button` was too small to hit or read.
+pub fn icon_button(ui: &mut egui::Ui, icon: Icon, pal: &Palette) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    let hovered = resp.hovered();
+    let p = ui.painter();
+    p.rect(rect, CornerRadius::same(6), if hovered { pal.hover } else { pal.card }, egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+    icons::paint(p, rect.shrink(7.0), icon, if hovered { pal.text } else { pal.text2() });
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// A frameless small icon (the "×" that removes a reviewer): only a soft background on hover.
+pub fn quiet_icon_button(ui: &mut egui::Ui, icon: Icon, pal: &Palette) -> egui::Response {
+    let resp = icons::ghost_button(ui, icon, 14.0, pal.muted, pal.hover);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
 }
 
 /// Small action pill drawn inside the right end of a hovered row. It stays within the
