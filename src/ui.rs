@@ -22,6 +22,9 @@ const SCREENSHOT_FRAME: u32 = 120;
 const NATIVE_FRAME: bool = cfg!(target_os = "macos");
 /// Height of the ribbon's button row; the group labels sit under it (Vemark: 52 + 20).
 const RIBBON_ROW_H: f32 = 52.0;
+/// Narrowest the ribbon's search group gets (field, refresh, mode and separator) before the
+/// tool buttons give up their labels to make room.
+const FIND_MIN_W: f32 = 210.0;
 
 impl eframe::App for VegitApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -309,9 +312,16 @@ impl VegitApp {
             .show_separator_line(true)
             .show(ui, |ui| {
                 // The ribbon: labelled groups of tool buttons, then sync, changes and search.
+                // When the labelled buttons would push the search off the window, they drop
+                // their labels. The width they need is measured while they show them.
                 ui.set_width(ui.available_width());
+                let ribbon_w = ui.available_width();
+                let full_w_id = ui.scope_id().with("ribbon_full_width");
+                let full_w: f32 = ui.data(|d| d.get_temp(full_w_id)).unwrap_or(0.0);
+                let compact = ribbon_w < full_w;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
+                    let left0 = ui.cursor().left();
                     ribbon_group(ui, pal, "Repository", |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         // The repository's name opens its menu (folders, history, maintenance).
@@ -322,7 +332,11 @@ impl VegitApp {
                         });
                         let locals: Vec<String> = tab.snap.refs.iter().filter(|r| r.kind == RefKind::Local).map(|r| r.name.clone()).collect();
                         let branch_icon = icons::image(ui.ctx(), Icon::Branch, 15.0, pal.accent_ink);
-                        ui.menu_image_text_button(branch_icon, RichText::new(branch).color(pal.accent_ink), |ui| {
+                        // A long branch name is cut from the front: its end tells branches apart.
+                        let font = egui::TextStyle::Button.resolve(ui.style());
+                        let shown = crate::util::elide_start(ui, &branch, font, if compact { 150.0 } else { 220.0 });
+                        let elided = shown != branch;
+                        let menu = ui.menu_image_text_button(branch_icon, RichText::new(shown).color(pal.accent_ink), |ui| {
                             crate::util::menu_pad(ui);
                             // Room to breathe even with short branch names.
                             ui.set_min_width(240.0);
@@ -341,11 +355,14 @@ impl VegitApp {
                                 ui.close();
                             }
                         });
+                        if elided {
+                            menu.response.on_hover_text(&branch);
+                        }
                     });
 
                     // Actions: icons above labels, like a classic git toolbar.
                     let has_head = tab.snap.head_sha.is_some();
-                        let tb = |ui: &mut egui::Ui, icon: Icon, label: &str, on: bool| icons::tool_button(ui, icon, label, on, pal.text, pal.hover);
+                        let tb = |ui: &mut egui::Ui, icon: Icon, label: &str, on: bool| icons::tool_button(ui, icon, label, on, compact, pal.text, pal.hover);
                         // Undo names what it takes back; with nothing recorded it can still undo
                         // the last commit. A pushed action is greyed with the reason.
                         let (undo_label, undo_on, undo_tip) = match tab.undo.last() {
@@ -464,6 +481,15 @@ impl VegitApp {
                         ui.label(RichText::new((st.unstaged.len() + st.staged.len()).to_string()).size(15.0).strong());
                         ui.label(RichText::new(format!("changes · {} staged", st.staged.len())).size(12.0).color(pal.muted));
                         });
+
+                    // Measured with labels only: the search keeps at least its narrowest width.
+                    if !compact {
+                        let need = ui.cursor().left() - left0 + FIND_MIN_W;
+                        ui.data_mut(|d| d.insert_temp(full_w_id, need));
+                        if need > ribbon_w {
+                            ui.ctx().request_discard("ribbon too wide: show icons only");
+                        }
+                    }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                         ribbon_group(ui, pal, "Find", |ui| {

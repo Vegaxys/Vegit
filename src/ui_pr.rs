@@ -418,12 +418,18 @@ pub fn side(ui: &mut egui::Ui, tab: &mut RepoTab, pal: &Palette, acts: &mut Vec<
 }
 
 fn add_login(ui: &mut egui::Ui, text: &mut String, hint: &str, mut add: impl FnMut(String)) {
+    // Laid out right to left so the field takes exactly what the "+" leaves. Guessing the
+    // button's width instead ("available - 40") overflowed by a pixel or two, and the
+    // resizable panel grew by that much on every repaint, i.e. whenever the mouse moved.
     ui.horizontal(|ui| {
-        let r = ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(ui.available_width() - 40.0));
-        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if (ui.small_button("+").clicked() || enter) && !text.trim().is_empty() {
-            add(text.trim().trim_start_matches('@').to_string());
-            text.clear();
-        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let plus = ui.small_button("+").clicked();
+            let r = ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(ui.available_width()));
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (plus || enter) && !text.trim().is_empty() {
+                add(text.trim().trim_start_matches('@').to_string());
+                text.clear();
+            }
+        });
     });
 }

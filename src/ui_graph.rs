@@ -24,6 +24,8 @@ const MENU_NAMES: [&str; 6] = ["Branch / Tag", "Graph", "Commit message", "Autho
 const GEAR_W: f32 = 28.0;
 /// Room an icon takes inside a ref label: the icon itself and the gap after it.
 const PILL_ICON_W: f32 = 15.0;
+/// How much of the background covers a row the search or the author filter leaves out.
+const DIM_VEIL: f32 = 0.65;
 
 #[allow(clippy::too_many_arguments)]
 pub fn show(
@@ -229,11 +231,17 @@ pub fn show(
 
         // Branches open in another folder (worktrees), marked on their labels.
         let folders = crate::ui_big::branch_folders(tab);
-        // Branches with an open pull request carry its icon.
-        let pr_branches: std::collections::HashSet<String> = match &tab.prs {
-            PrState::Ready(_, prs) => prs.iter().map(|p| p.source.clone()).collect(),
+        // Branches with an open pull request carry its icon; hovering the label names it.
+        let pr_branches: std::collections::HashMap<String, (u64, String)> = match &tab.prs {
+            PrState::Ready(_, prs) => prs.iter().map(|p| (p.source.clone(), (p.number, p.title.clone()))).collect(),
             _ => Default::default(),
         };
+        let pr_noun = match &tab.prs {
+            PrState::Ready(repo, _) => repo.forge.noun(),
+            _ => "pull request",
+        };
+        // Rows dimmed in pass 1, so pass 2 fades their dots too.
+        let mut dims: Vec<usize> = Vec::new();
         // Pass 1: row backgrounds, text and interaction.
         for row in range.clone() {
             // The row's id comes from its commit, not its place in the visible range: a menu
@@ -270,14 +278,17 @@ pub fn show(
             let missed = crate::ui_extra::matches(tab, c, &search).is_some_and(|m| !m);
             let ruled_out = tab.snap.bisect.as_ref().is_some_and(|b| !b.candidates.contains(&c.sha));
             let dim = missed || ruled_out || author_filter.as_ref().is_some_and(|a| a != &c.author);
+            if dim {
+                dims.push(row);
+            }
             paint_row_bg(&painter, rect, pal, selected, resp.hovered(), row % 2 == 1);
-            let text_col = if dim { pal.muted.gamma_multiply(0.6) } else { pal.text };
+            let text_col = if dim { pal.muted } else { pal.text };
             let lane_color = pal.lane(tab.graph.rows[row - offset].color);
 
             // Ref labels; a double-click on a branch label switches to that branch.
             let rp = painter.with_clip_rect(cols[0].shrink2(vec2(4.0, 0.0)));
             let mut x = cols[0].left() + 8.0;
-            let mut pills: Vec<(Rect, usize)> = Vec::new();
+            let mut pills: Vec<(Rect, usize, Option<&(u64, String)>)> = Vec::new();
             // "+N" badge position and how many labels it hides; the list it opens.
             let mut badge: Option<(f32, usize)> = None;
             let mut badge_list: Option<(Rect, Vec<(usize, String, bool)>)> = None;
@@ -340,7 +351,8 @@ pub fn show(
                     // Branches without an icon lead with the lane dot.
                     let dot = lead.is_none();
                     let lead_w = PILL_ICON_W;
-                    let has_pr = r.kind != RefKind::Tag && pr_branches.contains(&label);
+                    let pr = if r.kind == RefKind::Tag { None } else { pr_branches.get(&label) };
+                    let has_pr = pr.is_some();
                     let trail_w = if trail.is_some() { PILL_ICON_W + 2.0 } else { 0.0 } + if has_pr { PILL_ICON_W + 2.0 } else { 0.0 };
                     let natural_text = rp.layout_no_wrap(label.clone(), font.clone(), fg).size().x;
                     let rest = count - n - 1;
@@ -381,7 +393,7 @@ pub fn show(
                         pill_icon(&rp, pill.left() + 9.0 + lead_w + text_w, pill.center().y, icon, fg);
                     }
                     if r.kind != RefKind::Tag {
-                        pills.push((pill.intersect(cols[0]), i));
+                        pills.push((pill.intersect(cols[0]), i, pr));
                     }
                     x = pill.right() + 4.0;
                     if rest > 0 && n + 1 < count && x + badge_w(rest) > right {
@@ -426,6 +438,11 @@ pub fn show(
                 let x = cols[5].left() + 74.0;
                 painter.with_clip_rect(cols[5]).circle_filled(pos2(x, rect.center().y), 4.0, color);
             }
+            // Greying the text alone left labels, avatars and dates as loud as the matches,
+            // so a filtered-out row gets a veil of the background over everything it drew.
+            if dim {
+                painter.rect_filled(rect, CornerRadius::ZERO, pal.panel.gamma_multiply(DIM_VEIL));
+            }
 
             let signed = tab
                 .signatures
@@ -445,7 +462,7 @@ pub fn show(
                     acts.push(Action::Select(Selection::Commit(c.sha.clone())));
                 }
             }
-            for (pill, i) in pills {
+            for (pill, i, pr_of) in pills {
                 let pr = ui.interact(pill, ui.scope_id().with(("pill", &c.sha, i)), Sense::click_and_drag());
                 let r = &tab.snap.refs[i];
                 crate::ui_quick::drag_branch(&pr, &r.name);
@@ -472,10 +489,15 @@ pub fn show(
                     // Clicking a label shows its commit and brings its line into view.
                     acts.push(Action::SelectRef(c.sha.clone()));
                 }
-                let pr = match &elsewhere {
-                    Some(p) => pr.on_hover_text(format!("Open in another folder: {}\nDouble-click to go to its tab", p.display())),
-                    None => pr.on_hover_text("Double-click to switch to this branch · drag it onto another branch to merge or replay it"),
+                let tip = match &elsewhere {
+                    Some(p) => format!("Open in another folder: {}\nDouble-click to go to its tab", p.display()),
+                    None => "Double-click to switch to this branch · drag it onto another branch to merge or replay it".to_string(),
                 };
+                let tip = match pr_of {
+                    Some((number, title)) => format!("{}{} #{number}: {title}\n{tip}", pr_noun[..1].to_uppercase(), &pr_noun[1..]),
+                    None => tip,
+                };
+                let pr = pr.on_hover_text(tip);
                 commit_menu(&pr, tab, &c.sha, Some(i), acts);
             }
             if let Some((br, list)) = badge_list {
@@ -572,6 +594,8 @@ pub fn show(
                 continue;
             }
             let is_head = tab.snap.head_sha.as_deref() == Some(commit.sha.as_str());
+            // The dot of a dimmed row fades with its row (painted here, after the veil).
+            let color = if dims.contains(&row) { color.lerp_to_gamma(pal.panel, DIM_VEIL) } else { color };
             if g.is_merge {
                 painter.circle_filled(c, 4.5, color);
             } else {

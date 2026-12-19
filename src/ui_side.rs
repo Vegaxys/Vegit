@@ -10,15 +10,16 @@ use crate::theme::Palette;
 pub fn show(ui: &mut egui::Ui, tab: &mut RepoTab, pal: &Palette, acts: &mut Vec<Action>) {
     ui.add_space(6.0);
     let width = ui.available_width();
-    crate::util::search_field(ui, &mut tab.side_filter, "Filter branches", width, pal);
+    let field = crate::util::search_field(ui, &mut tab.side_filter, "Filter branches", width, pal);
     ui.add_space(6.0);
     let filter = tab.side_filter.trim().to_lowercase();
+    // Typing opens the folders once so the matches show; they can then be folded again.
+    let reveal = field.changed() && !filter.is_empty();
     let keep = |name: &str| filter.is_empty() || name.to_lowercase().contains(&filter);
 
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         // Branch names never wrap: long ones end with "…".
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-        let filtering = !filter.is_empty();
 
         // Local branches, grouped in folders by their "folder/" prefixes.
         let locals: Vec<(String, usize)> = (0..tab.snap.refs.len())
@@ -30,7 +31,7 @@ pub fn show(ui: &mut egui::Ui, tab: &mut RepoTab, pal: &Palette, acts: &mut Vec<
             if locals.is_empty() {
                 ui.label(RichText::new("No branches yet").color(pal.muted));
             }
-            branch_tree(ui, "local", &locals, filtering, pal, &mut |ui, leaf, i| local_item(ui, tab, i, leaf, pal, acts));
+            branch_tree(ui, "local", &locals, reveal, pal, &mut |ui, leaf, i| local_item(ui, tab, i, leaf, pal, acts));
         });
 
         // Remote branches, one section per remote, also in folders. The first header carries
@@ -59,7 +60,7 @@ pub fn show(ui: &mut egui::Ui, tab: &mut RepoTab, pal: &Palette, acts: &mut Vec<
                 }
             };
             section_with(ui, &format!("remote-{remote}"), Icon::Cloud, &format!("{remote}  ({})", items.len()), pal, header, |ui| {
-                branch_tree(ui, &format!("remote-{remote}"), &items, filtering, pal, &mut |ui, leaf, i| remote_item(ui, tab, i, remote, leaf, pal, acts));
+                branch_tree(ui, &format!("remote-{remote}"), &items, reveal, pal, &mut |ui, leaf, i| remote_item(ui, tab, i, remote, leaf, pal, acts));
             });
             acts.extend(head_acts);
         }
@@ -349,8 +350,9 @@ Double-click to open it in a new tab" } else { "Double-click to open it in a new
 }
 
 /// Draws branches grouped by "folder/" prefixes (feature/login → feature ▸ login).
-/// Folders start closed, except while filtering so matches are visible.
-fn branch_tree(ui: &mut egui::Ui, id: &str, items: &[(String, usize)], open: bool, pal: &Palette, leaf: &mut dyn FnMut(&mut egui::Ui, &str, usize)) {
+/// Folders start closed. `reveal` opens them all (when the filter text changes, so matches
+/// show); it is not held open, so the chevrons still fold a folder while a filter is set.
+fn branch_tree(ui: &mut egui::Ui, id: &str, items: &[(String, usize)], reveal: bool, pal: &Palette, leaf: &mut dyn FnMut(&mut egui::Ui, &str, usize)) {
     let mut folders: Vec<(&str, Vec<(String, usize)>)> = Vec::new();
     let mut leaves: Vec<(&str, usize)> = Vec::new();
     for (path, i) in items {
@@ -368,12 +370,12 @@ fn branch_tree(ui: &mut egui::Ui, id: &str, items: &[(String, usize)], open: boo
         let sub_id = format!("{id}/{folder}");
         let title = RichText::new(format!("{folder}  ({})", sub.len())).color(pal.text2());
         let mut header = egui::CollapsingHeader::new(title).id_salt(&sub_id).default_open(false).icon(chevron(pal.muted));
-        if open {
+        if reveal {
             header = header.open(Some(true));
         }
         header.show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            branch_tree(ui, &sub_id, &sub, open, pal, leaf);
+            branch_tree(ui, &sub_id, &sub, reveal, pal, leaf);
         });
     }
     for (name, i) in leaves {

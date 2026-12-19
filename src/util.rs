@@ -188,6 +188,23 @@ pub fn fill_pane<R>(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui
         .inner
 }
 
+/// `text` cut from the front with "…" so it fits `max_w` in `font`; unchanged when it fits.
+/// For names whose end matters most, like branches (`…/level-generator/tutorial-rule`).
+pub fn elide_start(ui: &egui::Ui, text: &str, font: egui::FontId, max_w: f32) -> String {
+    let width = |s: &str| ui.painter().layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x;
+    if width(text) <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    for start in 1..chars.len() {
+        let candidate: String = std::iter::once('…').chain(chars[start..].iter().copied()).collect();
+        if width(&candidate) <= max_w {
+            return candidate;
+        }
+    }
+    "…".to_string()
+}
+
 /// A filled accent button (main action of a panel).
 pub fn accent_button(text: impl Into<String>, pal: &Palette) -> egui::Button<'static> {
     egui::Button::new(egui::RichText::new(text.into()).color(pal.accent_text).strong())

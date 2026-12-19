@@ -736,21 +736,37 @@ fn commit(ui: &mut egui::Ui, tab: &mut RepoTab, sha: &str, pal: &Palette, tree: 
         .show(ui, |ui| {
             card(pal).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                // Click "commit 1a2b3c4" to copy its full SHA or its short id.
-                let caret = icons::image(ui.ctx(), Icon::CaretDown, 14.0, pal.muted);
-                let title = ui
-                    .add(egui::Button::new((RichText::new(format!("commit {}", git::short(sha))).monospace().color(pal.muted), caret)).frame(false))
-                    .on_hover_text("Click to copy");
-                egui::Popup::menu(&title).show(|ui| {
-                    crate::util::menu_pad(ui);
-                    if ui.button(format!("Copy SHA  ({}…)", &sha[..sha.len().min(12)])).clicked() {
-                        acts.push(Action::Copy(sha.to_string()));
-                        ui.close();
-                    }
-                    if ui.button(format!("Copy id  ({})", git::short(sha))).clicked() {
-                        acts.push(Action::Copy(git::short(sha).to_string()));
-                        ui.close();
-                    }
+                // "commit 1a2b3c4", then one "⋯" menu for everything done with the commit
+                // itself: see it on the hosting service, copy its link, SHA or short id.
+                let web = tab.web_repo();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("commit {}", git::short(sha))).monospace().color(pal.muted));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let more = icons::icon_button(ui, Icon::MoreHorizontal, pal.text2(), Color32::TRANSPARENT, pal.hover).on_hover_text("More actions");
+                        egui::Popup::menu(&more).show(|ui| {
+                            crate::util::menu_pad(ui);
+                            ui.set_min_width(220.0);
+                            if let Some(w) = &web {
+                                if ui.button(format!("Open on {}", w.forge.name())).clicked() {
+                                    acts.push(Action::OpenUrl(crate::forge::commit_url(w, sha)));
+                                    ui.close();
+                                }
+                                if ui.button("Copy commit link").clicked() {
+                                    acts.push(Action::Copy(crate::forge::commit_url(w, sha)));
+                                    ui.close();
+                                }
+                                ui.separator();
+                            }
+                            if ui.button(format!("Copy SHA  ({}…)", &sha[..sha.len().min(12)])).clicked() {
+                                acts.push(Action::Copy(sha.to_string()));
+                                ui.close();
+                            }
+                            if ui.button(format!("Copy id  ({})", git::short(sha))).clicked() {
+                                acts.push(Action::Copy(git::short(sha).to_string()));
+                                ui.close();
+                            }
+                        });
+                    });
                 });
                 let mut lines = detail.message.lines();
                 let title = lines.next().unwrap_or_default();

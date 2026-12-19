@@ -52,7 +52,7 @@ pub enum Icon {
     ArrowLeft,
     ArrowUp,
     ArrowDown,
-    CaretDown,
+    MoreHorizontal,
 }
 
 macro_rules! svg {
@@ -104,7 +104,7 @@ impl Icon {
             Self::ArrowLeft => svg!("icons", "arrow-left"),
             Self::ArrowUp => svg!("icons", "arrow-up"),
             Self::ArrowDown => svg!("icons", "arrow-down"),
-            Self::CaretDown => svg!("icons", "caret-down"),
+            Self::MoreHorizontal => svg!("icons", "more-horizontal"),
         }
     }
 }
@@ -177,11 +177,13 @@ pub fn app_icon(px: u32) -> egui::IconData {
 }
 
 /// A toolbar button with the icon above its label, like a classic git client toolbar.
-pub fn tool_button(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool, text: Color32, hover: Color32) -> egui::Response {
+/// `compact` drops the label (the ribbon is short of room): only the icon shows, centred,
+/// and the caller's tooltip says what it does.
+pub fn tool_button(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool, compact: bool, text: Color32, hover: Color32) -> egui::Response {
     let color = if enabled { text } else { text.gamma_multiply(0.35) };
     let galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(12.0), color);
     // 52 px like every other button, wider only for longer labels ("Undo rebase").
-    let size = vec2((galley.size().x + 16.0).max(52.0), 52.0);
+    let size = if compact { vec2(36.0, 52.0) } else { vec2((galley.size().x + 16.0).max(52.0), 52.0) };
     // Disabled buttons still sense hover, so their tooltip can say why.
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
@@ -189,9 +191,11 @@ pub fn tool_button(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool, te
     if enabled && resp.hovered() {
         p.rect_filled(rect, egui::CornerRadius::same(6), hover);
     }
-    let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + 17.0), vec2(18.0, 18.0));
-    paint(p, icon_rect, icon, color);
-    p.galley(pos2(rect.center().x - galley.size().x / 2.0, rect.bottom() - 13.0 - galley.size().y / 2.0), galley, color);
+    let icon_y = if compact { rect.center().y } else { rect.top() + 17.0 };
+    paint(p, Rect::from_center_size(pos2(rect.center().x, icon_y), vec2(18.0, 18.0)), icon, color);
+    if !compact {
+        p.galley(pos2(rect.center().x - galley.size().x / 2.0, rect.bottom() - 13.0 - galley.size().y / 2.0), galley, color);
+    }
     resp
 }
 
