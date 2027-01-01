@@ -220,6 +220,24 @@ impl VegitApp {
                     ctx2.request_repaint();
                 });
             }
+            Action::ListGithubRepos { interactive } => {
+                self.home.github = super::GithubRepos::Loading;
+                let tx = self.jobs_tx.clone();
+                let ctx2 = ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(JobDone::GithubRepos(crate::forge::my_github_repos(interactive)));
+                    ctx2.request_repaint();
+                });
+            }
+            Action::CheckForUpdate => {
+                self.update = crate::update::UpdateCheck::Checking;
+                let tx = self.jobs_tx.clone();
+                let ctx2 = ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(JobDone::UpdateChecked(crate::update::check()));
+                    ctx2.request_repaint();
+                });
+            }
             Action::LoadFullHistory => self.git_background(ctx, "Fetch".into(), vec!["fetch".into(), "--unshallow".into()]),
             Action::CleanNew => {
                 let Some(repo) = self.active_path() else { return self.sample_refusal(ctx) };

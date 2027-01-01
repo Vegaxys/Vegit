@@ -71,7 +71,7 @@ impl PrCheck {
 }
 
 /// GitHub's ISO time ("2026-11-02T03:23:00Z") as Unix seconds.
-fn unix_time(iso: &str) -> Option<i64> {
+pub(crate) fn unix_time(iso: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(iso).ok().map(|t| t.timestamp())
 }
 

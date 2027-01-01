@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
-use super::{Action, Dialog, JobDone, OpKind, RepoTab, Selection, Task, ToastKind, VegitApp, dirs_home};
+use super::{Action, Dialog, GithubRepos, JobDone, OpKind, RepoTab, Selection, Task, ToastKind, VegitApp, dirs_home};
 use crate::git::{self, MergeMode, RefKind};
 
 /// Where the access check of the "Add remote" window stands.
@@ -145,6 +145,7 @@ impl VegitApp {
         match kind {
             OpKind::RemoteTags(remote) => self.spawn_remote_tags(ctx, tab_path.clone(), remote.clone()),
             OpKind::Locks => self.spawn_locks(ctx, tab_path.clone()),
+            OpKind::SignIn => self.home.github = GithubRepos::Unknown,
             OpKind::Squashed(summary, body) => {
                 if let Some(t) = self.tab_by_path(tab_path) {
                     t.summary = summary.clone();

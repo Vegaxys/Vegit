@@ -57,6 +57,7 @@ pub enum Icon {
     Edit,
     ExternalLink,
     Copy,
+    Info,
 }
 
 macro_rules! svg {
@@ -113,6 +114,7 @@ impl Icon {
             Self::Edit => svg!("icons", "edit"),
             Self::ExternalLink => svg!("icons", "external-link"),
             Self::Copy => svg!("icons", "copy"),
+            Self::Info => svg!("icons", "info"),
         }
     }
 }

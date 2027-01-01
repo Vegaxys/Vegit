@@ -271,3 +271,18 @@ pub fn pr_review_comments() -> Vec<crate::pr::ReviewComment> {
         },
     ]
 }
+
+/// Made-up account repositories for the home screen's screenshots.
+pub fn github_repos() -> Vec<crate::forge::HostedRepo> {
+    let now = chrono::Utc::now().timestamp();
+    ["lee/rocket", "lee/notes", "acme/website", "acme/design-system", "lee/dotfiles", "acme/api", "lee/first-game", "acme/handbook"]
+        .iter()
+        .enumerate()
+        .map(|(i, name)| crate::forge::HostedRepo {
+            name: name.to_string(),
+            clone_url: format!("https://github.com/{name}.git"),
+            private: i % 3 == 0,
+            pushed: Some(now - 40_000 * (i as i64 * i as i64 + 1)),
+        })
+        .collect()
+}

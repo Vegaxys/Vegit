@@ -25,6 +25,7 @@ use crate::graph::{self, GraphLayout};
 use crate::preview;
 use crate::safety::{self, ResetMode, Step, UndoEntry};
 use crate::theme::{self, Appearance, LaneMode, Palette, ThemeChoice};
+use crate::update::UpdateCheck;
 
 #[path = "app_quick.rs"]
 mod quick;
@@ -671,6 +672,10 @@ pub enum Action {
     SubmoduleRemove(String),
     SubmoduleRemoveNow { path: String, keep_git_data: bool },
     ListHeads(String),
+    /// `interactive` lets the credential helper open its sign-in window.
+    ListGithubRepos { interactive: bool },
+    /// Asks GitHub whether a newer Vegit was released.
+    CheckForUpdate,
     LoadFullHistory,
     CleanNew,
     OpenCleanIgnored,
@@ -725,6 +730,8 @@ enum OpKind {
     Locks,
     /// A bisect answer: the output says what is next.
     Bisect,
+    /// A sign-in was saved: what the account can reach has changed.
+    SignIn,
 }
 
 /// Work for the worker thread, processed strictly in order.
@@ -786,12 +793,24 @@ enum JobDone {
     Compare { tab_path: PathBuf, result: Result<CompareResult, String> },
     Search { tab_path: PathBuf, query: String, result: Result<HashSet<String>, String> },
     Heads { url: String, result: Result<Vec<String>, String> },
+    GithubRepos(Result<Option<Vec<forge::HostedRepo>>, String>),
+    UpdateChecked(UpdateCheck),
     Ignored { files: Vec<String>, size: u64 },
     Maintenance { result: Result<String, String> },
     Grep { sha: String, query: String, result: Result<Vec<(String, u32, String)>, String> },
     PrDetail { tab_path: PathBuf, number: u64, result: Result<crate::pr::PrDetail, String> },
     PrEdited { tab_path: PathBuf, edit: crate::pr::PrEdit, result: Result<(), String> },
     Signatures { tab_path: PathBuf, sigs: HashMap<String, (char, String)> },
+}
+
+/// The signed-in account's GitHub repositories, offered on the home screen.
+pub enum GithubRepos {
+    /// Not asked yet: the home screen asks the next time it is drawn.
+    Unknown,
+    Loading,
+    SignedOut,
+    Failed(String),
+    Ready(Vec<forge::HostedRepo>),
 }
 
 pub struct HomeForm {
@@ -803,6 +822,8 @@ pub struct HomeForm {
     pub clone_submodules: bool,
     /// Branches of the URL, once listed.
     pub heads: Option<Result<Vec<String>, String>>,
+    pub github: GithubRepos,
+    pub github_filter: String,
     /// Branch and last activity of each recent repository, read once per visit of the
     /// home screen (see [`git::head_glance`]).
     pub glances: HashMap<String, (Option<String>, Option<i64>)>,
@@ -835,6 +856,7 @@ pub struct VegitApp {
     pub toasts: Vec<Toast>,
     pub dialog: Option<Dialog>,
     pub home: HomeForm,
+    pub update: UpdateCheck,
     /// Operations running on their own threads (network, clone, new folder…).
     pub busy: Vec<Busy>,
     /// Tasks sent to the worker and not answered yet, oldest first (the worker answers in
@@ -894,8 +916,11 @@ impl VegitApp {
                 clone_recent: false,
                 clone_submodules: true,
                 heads: None,
+                github: GithubRepos::Unknown,
+                github_filter: String::new(),
                 glances: HashMap::new(),
             },
+            update: UpdateCheck::NotAsked,
             busy: Vec::new(),
             inflight: VecDeque::new(),
             overlay: Default::default(),
@@ -954,6 +979,9 @@ impl VegitApp {
             if let Some(page) = std::env::var_os("VEGIT_PREVIEW_SETTINGS") {
                 app.actions.push(Action::Dialog(Dialog::Settings));
                 crate::ui::preview_settings_page(&cc.egui_ctx, &page.to_string_lossy());
+                if page == "update" {
+                    app.update = UpdateCheck::Available("9.9.9".into());
+                }
             }
             if std::env::var_os("VEGIT_PREVIEW_COMMIT").is_some() {
                 if let Some(c) = app.tabs[0].snap.commits.get(1).map(|c| c.sha.clone()) {
@@ -963,6 +991,11 @@ impl VegitApp {
             if std::env::var_os("VEGIT_PREVIEW_HOME").is_some() {
                 app.show_home = true;
                 app.settings.recent = vec!["F:/Repos/osu".into(), "F:/UnityProjects/IncrementalTribute".into()];
+                // Made-up repositories: a screenshot must not show the account's private ones.
+                app.home.github = match std::env::var("VEGIT_PREVIEW_HOME").as_deref() {
+                    Ok("signed-out") => GithubRepos::SignedOut,
+                    _ => GithubRepos::Ready(demo::github_repos()),
+                };
             }
             if let Ok(n) = std::env::var("VEGIT_PREVIEW_TABS") {
                 // Copies of the sample under long names, to see the title bar narrow its tabs.
@@ -1592,6 +1625,14 @@ impl VegitApp {
                         self.home.heads = Some(result);
                     }
                 }
+                JobDone::GithubRepos(result) => {
+                    self.home.github = match result {
+                        Ok(Some(repos)) => GithubRepos::Ready(repos),
+                        Ok(None) => GithubRepos::SignedOut,
+                        Err(e) => GithubRepos::Failed(e),
+                    };
+                }
+                JobDone::UpdateChecked(result) => self.update = result,
                 JobDone::Ignored { files, size } => {
                     if files.is_empty() {
                         self.toast(ctx, "No ignored files to delete.", ToastKind::Info);
@@ -2244,7 +2285,7 @@ impl VegitApp {
                     ok_text: Some(format!("Signed in to {host} as {user}. Private repositories there now work.")),
                     args: vec!["credential".into(), "approve".into()],
                     input: Some(input),
-                    kind: OpKind::Plain,
+                    kind: OpKind::SignIn,
                 });
             }
             Action::TestAccess(url) => {

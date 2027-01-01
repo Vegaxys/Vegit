@@ -100,6 +100,8 @@ hooks, config and SSH keys behave exactly as they do in a terminal.
 - **Move only my commits onto…** (`rebase --onto`), on a local branch, says how many commits will move.
 - **Submodules**: « + » to add one, « Update to latest », « Sync URL », « Remove » (the three git steps in one),
   and a « new commits » badge when one moved.
+- **Your GitHub repositories** on the welcome page: every repository your account can reach, searchable, last
+  pushed first. Click one to fill in the clone address. Uses the sign-in git already has.
 - **Clone options**: branch (listed from the server), « Only recent history (faster) », « Include
   submodules »; « Load full history » later from the repository menu.
 - **Cleanup** (right-click the trash button): « Delete all new files (12) » with Undo; « Also remove ignored
@@ -139,6 +141,8 @@ hooks, config and SSH keys behave exactly as they do in a terminal.
   fonts on the same layout. Settings also cover the
   interface color, UI and code fonts (including a custom font file), text size, and branch colors
   (theme, gradient, rainbow, random, a single color or the interface color).
+- **Updates**: Settings → About shows the version and « Check for updates », which asks GitHub for the latest
+  release and links to it. Vegit never checks on its own.
 - **Author pictures** from GitHub (for `users.noreply.github.com` addresses) or Gravatar, with initials as
   a fallback. This sends a hash of each author e-mail to those services, so it can be turned off in the settings.
 - **Never frozen, never half-done**: git runs on a worker thread and network operations on their own
@@ -203,7 +207,7 @@ In screenshot mode, environment variables open other screens of the sample proje
 | `VEGIT_PREVIEW_COMMIT=1`, `VEGIT_PREVIEW_HISTORY=1` | A commit's details, a file's history |
 | `VEGIT_PREVIEW_PR=1` | The Create Pull Request dialog |
 | `VEGIT_PREVIEW_CONFLICT=1` | A merge stopped on a conflicted file |
-| `VEGIT_PREVIEW_SETTINGS=1` (or `graph`, `identity`), `VEGIT_PREVIEW_ACCESS=1` | The settings, on one of its pages, or the access dialog |
+| `VEGIT_PREVIEW_SETTINGS=1` (or `graph`, `identity`, `about`, `update`), `VEGIT_PREVIEW_ACCESS=1` | The settings, on one of its pages, or the access dialog |
 | `VEGIT_PREVIEW_QUICK=remote` | `remote`, `push`, `unmerged`: Add remote, Push…, delete an unmerged branch; `identity`: « Who are you? »; `rebase`: the banner with « Skip this commit »; `toast`: a toast with Undo; `undo`: named Undo / Redo; `picked`: three picked commits; `drop`: the menu after a drag and drop; `history`: Edit history; `conflict`: conflict cards; `worktree`: Open in a separate folder; `lfs`: Set up LFS for Unity; `compare`: two branches compared; `bisect`: the bisect banner; `options`: commit options; `prview`: the pull request view |
 | `VEGIT_PR_PAGE=3`, `VEGIT_PR_UNIFIED=1`, `VEGIT_PR_COMPOSER=1`, `VEGIT_PR_REVIEW=1` | With `prview`: open a page (3: Files changed, the code review), in one column, with a line comment being written and one pending, and the « Finish your review » box |
 

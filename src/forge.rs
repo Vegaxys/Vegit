@@ -324,6 +324,54 @@ pub fn list(dir: &Path, interactive: bool) -> Result<(RemoteRepo, Vec<PullReques
     Ok((repo, prs))
 }
 
+/// A repository the signed-in account can clone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostedRepo {
+    /// `owner/name`.
+    pub name: String,
+    pub clone_url: String,
+    pub private: bool,
+    /// Last push, in Unix seconds.
+    pub pushed: Option<i64>,
+}
+
+const REPOS_PER_PAGE: usize = 100;
+
+/// Every GitHub repository of the signed-in account (its own, shared with it, or of its
+/// organisations), last pushed first. `None` when nobody is signed in.
+pub fn my_github_repos(interactive: bool) -> Result<Option<Vec<HostedRepo>>, String> {
+    let github = RemoteRepo { forge: Forge::GitHub, host: "github.com".into(), path: String::new(), remote: String::new() };
+    let cred = access::api_credential(&github.host, interactive);
+    if cred.is_none() {
+        return Ok(None);
+    }
+    let api = github_api(&github);
+    let mut repos = Vec::new();
+    for page in 1.. {
+        let v = request("GET", &format!("{api}/user/repos?sort=pushed&per_page={REPOS_PER_PAGE}&page={page}"), &github, &cred, None)?;
+        let batch = parse_repos(&v);
+        let last = batch.len() < REPOS_PER_PAGE;
+        repos.extend(batch);
+        if last {
+            break;
+        }
+    }
+    Ok(Some(repos))
+}
+
+fn parse_repos(v: &Value) -> Vec<HostedRepo> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| HostedRepo {
+            name: s(r, &["full_name"]),
+            clone_url: s(r, &["clone_url"]),
+            private: r["private"].as_bool().unwrap_or(false),
+            pushed: crate::pr::unix_time(&s(r, &["pushed_at"])),
+        })
+        .collect()
+}
+
 /// Web page of a commit on the hosting service.
 pub fn commit_url(repo: &RemoteRepo, sha: &str) -> String {
     match repo.forge {
@@ -495,6 +543,17 @@ mod tests {
     }
 
     #[test]
+    fn account_repositories_are_read_even_when_never_pushed() {
+        let v = json!([
+            { "full_name": "acme/rocket", "clone_url": "https://github.com/acme/rocket.git", "private": true, "pushed_at": "1970-01-02T00:00:00Z" },
+            { "full_name": "lee/empty", "clone_url": "https://github.com/lee/empty.git", "private": false, "pushed_at": null }
+        ]);
+        let repos = parse_repos(&v);
+        assert_eq!(repos[0], HostedRepo { name: "acme/rocket".into(), clone_url: "https://github.com/acme/rocket.git".into(), private: true, pushed: Some(86_400) });
+        assert_eq!((repos[1].private, repos[1].pushed), (false, None));
+    }
+
+    #[test]
     fn base64_matches_the_standard_alphabet() {
         assert_eq!(base64("user:secret"), "dXNlcjpzZWNyZXQ=");
         assert_eq!(base64(":pat"), "OnBhdA==");
@@ -503,6 +562,16 @@ mod tests {
 
 #[cfg(test)]
 mod live_tests {
+    /// Needs a GitHub sign-in on this computer; run with `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn lists_the_repositories_of_the_signed_in_account() {
+        let repos = super::my_github_repos(false).expect("GitHub answers").expect("signed in");
+        assert!(!repos.is_empty());
+        assert!(repos.iter().all(|r| r.name.contains('/') && r.clone_url.starts_with("https://github.com/")));
+        println!("{} repositories", repos.len());
+    }
+
     /// Talks to the real GitHub API; run with `cargo test -- --ignored`.
     #[test]
     #[ignore]

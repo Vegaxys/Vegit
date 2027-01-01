@@ -8,11 +8,12 @@ use std::sync::atomic::Ordering;
 use eframe::egui::{self, Align2, Color32, CornerRadius, Rect, RichText, Sense, Stroke, pos2, vec2};
 
 use crate::access;
-use crate::app::{AccessForm, Action, Dialog, PrForm, PullMode, Settings, ToastKind, VegitApp, dirs_home, save_screenshot};
-use crate::forge::Forge;
+use crate::app::{AccessForm, Action, Dialog, GithubRepos, PrForm, PullMode, Settings, ToastKind, VegitApp, dirs_home, save_screenshot};
+use crate::forge::{Forge, HostedRepo};
 use crate::git::{self, FileState, RefKind};
 use crate::icons::{self, Icon};
 use crate::theme::{self, LaneMode, Palette, ThemeChoice};
+use crate::update::{self, UpdateCheck};
 use crate::util::{accent_button, card, fill_pane, icon_label};
 use crate::{ui_detail, ui_graph, ui_side};
 
@@ -675,6 +676,8 @@ impl VegitApp {
                 crate::util::section_title(ui, "Clone from a URL", pal);
                 ui.add_space(4.0);
                 self.clone_row(ui, pal, busy, &mut acts);
+                ui.add_space(22.0);
+                self.github_section(ui, pal, &mut acts);
 
                 if !self.settings.recent.is_empty() {
                     ui.add_space(30.0);
@@ -791,6 +794,70 @@ impl VegitApp {
         });
     }
 
+    /// The account's GitHub repositories: picking one fills the clone row above, where the
+    /// folder and the options can still be changed before cloning.
+    fn github_section(&mut self, ui: &mut egui::Ui, pal: &Palette, acts: &mut Vec<Action>) {
+        ui.horizontal(|ui| {
+            crate::util::section_title(ui, "Your GitHub repositories", pal);
+            if matches!(self.home.github, GithubRepos::Ready(_)) {
+                let refresh = egui::Button::image(icons::image(ui.ctx(), Icon::Refresh, 13.0, pal.muted)).frame_when_inactive(false);
+                if ui.add(refresh).on_hover_text("Refresh the list").clicked() {
+                    acts.push(Action::ListGithubRepos { interactive: false });
+                }
+            }
+        });
+        ui.add_space(4.0);
+        let mut chosen = None;
+        match &self.home.github {
+            GithubRepos::Unknown => acts.push(Action::ListGithubRepos { interactive: false }),
+            GithubRepos::Loading => {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(14.0).color(pal.muted));
+                    ui.label(RichText::new("Asking GitHub…").size(12.5).color(pal.muted));
+                });
+            }
+            GithubRepos::SignedOut => {
+                ui.horizontal(|ui| {
+                    if ui.button("Sign in to GitHub").on_hover_text("Uses git's own sign-in, the same as git push").clicked() {
+                        acts.push(Action::ListGithubRepos { interactive: true });
+                    }
+                    ui.label(RichText::new("to pick one of your repositories instead of pasting its address.").size(12.5).color(pal.muted));
+                });
+            }
+            GithubRepos::Failed(e) => {
+                ui.label(RichText::new(e).size(12.5).color(pal.removed));
+                if ui.button("Try again").clicked() {
+                    acts.push(Action::ListGithubRepos { interactive: false });
+                }
+            }
+            GithubRepos::Ready(repos) if repos.is_empty() => {
+                ui.label(RichText::new("This account has no repository yet.").size(12.5).color(pal.muted));
+            }
+            GithubRepos::Ready(repos) => {
+                let field = egui::TextEdit::singleline(&mut self.home.github_filter)
+                    .hint_text(format!("Search {} repositories", repos.len()))
+                    .margin(egui::Margin { left: 32, right: 8, top: 8, bottom: 8 })
+                    .desired_width(f32::INFINITY);
+                let r = ui.add(field).rect;
+                icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(16.0, 16.0)), Icon::Search, pal.muted);
+                ui.add_space(4.0);
+                let wanted = self.home.github_filter.trim().to_lowercase();
+                let shown: Vec<&HostedRepo> = repos.iter().filter(|r| r.name.to_lowercase().contains(&wanted)).collect();
+                if shown.is_empty() {
+                    ui.label(RichText::new("No repository with this name.").size(12.5).color(pal.muted));
+                } else {
+                    chosen = github_list(ui, pal, &shown, self.home.clone_url.trim());
+                }
+            }
+        }
+        if let Some(url) = chosen {
+            self.home.clone_url = url;
+            // The branches listed or typed belonged to the previous address.
+            self.home.clone_branch.clear();
+            self.home.heads = None;
+        }
+    }
+
     /// The home screen's status bar, like the repository one but with nothing open.
     fn home_status_bar(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         egui::Panel::bottom("home_statusbar")
@@ -801,7 +868,7 @@ impl VegitApp {
                     ui.set_min_height(28.0);
                     ui.label(RichText::new("No repository open").size(11.5).color(pal.muted));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(concat!("Vegit ", env!("CARGO_PKG_VERSION"))).size(11.5).color(pal.muted));
+                        ui.label(RichText::new(format!("Vegit {}", update::CURRENT)).size(11.5).color(pal.muted));
                     });
                 });
             });
@@ -810,6 +877,7 @@ impl VegitApp {
     fn dialogs(&mut self, ctx: &egui::Context, pal: &Palette) {
         let Some(mut dialog) = self.dialog.take() else { return };
         let settings = &mut self.settings;
+        let update = &self.update;
         let tab = if self.show_home { None } else { self.tabs.get(self.active) };
         let identity = tab.filter(|t| !t.loading).map(|t| &t.snap.identity);
         let mut keep = true;
@@ -911,7 +979,7 @@ impl VegitApp {
                         }
                     }
                     Dialog::Access(form) => access_dialog(ui, form, pal, &mut acts),
-                    Dialog::Settings => settings_dialog(ui, settings, identity, pal, &mut acts),
+                    Dialog::Settings => settings_dialog(ui, settings, identity, update, pal, &mut acts),
                     d => {
                         if crate::ui_quick::dialog(ui, d, tab, pal, &mut acts) {
                             keep = false;
@@ -1224,16 +1292,18 @@ enum SettingsPage {
     Appearance,
     Graph,
     Identity,
+    About,
 }
 
 impl SettingsPage {
-    const ALL: [SettingsPage; 3] = [SettingsPage::Appearance, SettingsPage::Graph, SettingsPage::Identity];
+    const ALL: [SettingsPage; 4] = [SettingsPage::Appearance, SettingsPage::Graph, SettingsPage::Identity, SettingsPage::About];
 
     fn label(self) -> &'static str {
         match self {
             SettingsPage::Appearance => "Appearance",
             SettingsPage::Graph => "History graph",
             SettingsPage::Identity => "Identity",
+            SettingsPage::About => "About",
         }
     }
 
@@ -1242,15 +1312,18 @@ impl SettingsPage {
             SettingsPage::Appearance => Icon::Palette,
             SettingsPage::Graph => Icon::Branch,
             SettingsPage::Identity => Icon::Key,
+            SettingsPage::About => Icon::Info,
         }
     }
 }
 
-/// Screenshot mode: opens the settings window on the page named `name` (`graph`, `identity`).
+/// Screenshot mode: opens the settings window on the page named `name` (`graph`, `identity`,
+/// `about`, or `update`: About with a newer version found).
 pub(crate) fn preview_settings_page(ctx: &egui::Context, name: &str) {
     let page = match name {
         "graph" => SettingsPage::Graph,
         "identity" => SettingsPage::Identity,
+        "about" | "update" => SettingsPage::About,
         _ => SettingsPage::Appearance,
     };
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("settings_page"), page));
@@ -1264,7 +1337,7 @@ const SETTINGS_NAV_W: f32 = 196.0;
 /// The settings window (Vemark settings sheet): the pages listed on the left, the chosen
 /// one on the right as rows split by hairlines. Changes apply at once and are saved with
 /// the window.
-fn settings_dialog(ui: &mut egui::Ui, s: &mut Settings, identity: Option<&git::Identity>, pal: &Palette, acts: &mut Vec<Action>) {
+fn settings_dialog(ui: &mut egui::Ui, s: &mut Settings, identity: Option<&git::Identity>, update: &UpdateCheck, pal: &Palette, acts: &mut Vec<Action>) {
     let page_id = egui::Id::unique("settings_page");
     let mut page = ui.data(|d| d.get_temp::<SettingsPage>(page_id)).unwrap_or(SettingsPage::Appearance);
     let full = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), SETTINGS_H));
@@ -1315,6 +1388,7 @@ fn settings_dialog(ui: &mut egui::Ui, s: &mut Settings, identity: Option<&git::I
                 SettingsPage::Appearance => appearance_page(ui, s, pal),
                 SettingsPage::Graph => graph_page(ui, s, pal),
                 SettingsPage::Identity => crate::ui_quick::identity_card(ui, identity, pal, acts),
+                SettingsPage::About => about_page(ui, update, pal, acts),
             }
         });
         ui.add_space(8.0);
@@ -1417,6 +1491,36 @@ fn graph_page(ui: &mut egui::Ui, s: &mut Settings, pal: &Palette) {
         if ui.button("Reset").clicked() {
             s.columns = crate::app::DEFAULT_COLUMNS;
             s.columns_visible = [true; 6];
+        }
+    });
+}
+
+/// The running version, and whether GitHub has a newer one.
+fn about_page(ui: &mut egui::Ui, update: &UpdateCheck, pal: &Palette, acts: &mut Vec<Action>) {
+    setting_row(ui, pal, "Version", None, |ui| {
+        ui.label(RichText::new(format!("Vegit {}", update::CURRENT)).color(pal.text2()));
+    });
+    let status = match update {
+        UpdateCheck::NotAsked => "Looks for a newer release on GitHub.".to_string(),
+        UpdateCheck::Checking => "Asking GitHub…".to_string(),
+        UpdateCheck::UpToDate => "You have the latest version.".to_string(),
+        UpdateCheck::Available(version) => format!("Vegit {version} is available."),
+        UpdateCheck::Failed(e) => e.clone(),
+    };
+    setting_row(ui, pal, "Updates", Some(&status), |ui| match update {
+        UpdateCheck::Checking => {
+            ui.add_enabled(false, egui::Button::new("Check for updates"));
+            ui.add(egui::Spinner::new().size(14.0).color(pal.muted));
+        }
+        UpdateCheck::Available(version) => {
+            if ui.add(accent_button(format!("Get Vegit {version}"), pal)).on_hover_text("Opens the release page on GitHub").clicked() {
+                acts.push(Action::OpenUrl(update::LATEST_PAGE.into()));
+            }
+        }
+        UpdateCheck::NotAsked | UpdateCheck::UpToDate | UpdateCheck::Failed(_) => {
+            if ui.button("Check for updates").clicked() {
+                acts.push(Action::CheckForUpdate);
+            }
         }
     });
 }
@@ -1703,6 +1807,48 @@ fn recent_list(ui: &mut egui::Ui, pal: &Palette, recent: &[String], glances: &st
         }
     }
     ui.painter().rect_stroke(outer, CornerRadius::same(10), Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+    chosen
+}
+
+/// The account's repositories in a bordered list that scrolls past a few rows, so the recent
+/// ones below stay in reach. Returns the address of the one clicked.
+fn github_list(ui: &mut egui::Ui, pal: &Palette, repos: &[&HostedRepo], picked: &str) -> Option<String> {
+    const ROW_H: f32 = 34.0;
+    const MAX_ROWS: f32 = 5.5; // the half row hints that the list goes on
+    let mut chosen = None;
+    bordered_list(ui, pal, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical().id_salt("github_repos").max_height(ROW_H * MAX_ROWS).show_rows(ui, ROW_H, repos.len(), |ui, rows| {
+            for repo in &repos[rows] {
+                let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &repo.name));
+                let p = ui.painter();
+                let selected = repo.clone_url == picked;
+                if selected || resp.hovered() || resp.has_focus() {
+                    p.rect_filled(row, CornerRadius::same(7), if selected { pal.selected } else { pal.hover });
+                }
+                let icon = if repo.private { Icon::Key } else { Icon::Box };
+                icons::paint(p, Rect::from_center_size(pos2(row.left() + 18.0, row.center().y), vec2(16.0, 16.0)), icon, pal.text2());
+                // Right side first, so the name knows how much room is left.
+                let mut right = row.right() - 14.0;
+                let when = repo.pushed.map(crate::util::rel_time);
+                for text in [when.as_deref(), repo.private.then_some("Private")].into_iter().flatten() {
+                    let g = p.layout_no_wrap(text.to_string(), egui::FontId::proportional(12.0), pal.muted);
+                    right -= g.size().x;
+                    p.galley(pos2(right, row.center().y - g.size().y / 2.0), g, pal.muted);
+                    right -= 16.0;
+                }
+                let left = row.left() + 36.0;
+                let mut job = egui::text::LayoutJob::simple_singleline(repo.name.clone(), egui::FontId::proportional(13.5), pal.text);
+                job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(40.0));
+                let g = p.layout_job(job);
+                p.galley(pos2(left, row.center().y - g.size().y / 2.0), g, pal.text);
+                if resp.on_hover_text("Fill in its address above").clicked() {
+                    chosen = Some(repo.clone_url.clone());
+                }
+            }
+        });
+    });
     chosen
 }
 

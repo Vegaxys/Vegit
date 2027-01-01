@@ -36,6 +36,7 @@ mod ui_pr;
 mod ui_pr_review;
 mod ui_quick;
 mod ui_side;
+mod update;
 mod util;
 
 use std::path::PathBuf;
